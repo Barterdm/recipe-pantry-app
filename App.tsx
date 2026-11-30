@@ -1,0 +1,1631 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  StyleSheet,
+  Text,
+  View,
+  TextInput,
+  TouchableOpacity,
+  FlatList,
+  ScrollView,
+  ActivityIndicator,
+  SafeAreaView,
+  Platform,
+  StatusBar,
+  Modal,
+  Image,
+  Keyboard,
+  Alert,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { supabase } from './supabase';
+
+type PantryItem = {
+  name: string;
+  lbs?: string;
+  oz?: string;
+};
+
+type RecipeMatch = {
+  id: string;
+  title: string;
+  region: string;
+  tags: string[];
+  missing_ingredients: string[];
+  missing_count: number;
+};
+
+type RecipeDetail = {
+  id: string;
+  title: string;
+  region: string;
+  tags: string[];
+  display_ingredients: string[];
+  normalized_ingredients: string[];
+  instructions: string[];
+  image_url: string | null;
+};
+
+type BlockedRecipe = {
+  id: string;
+  title: string;
+};
+
+type ActiveScreen = 'recipes' | 'pantry';
+type MenuSection = 'taste' | 'region' | 'favorites' | null;
+
+const PANTRY_STORAGE_KEY = '@recipe_pantry_items';
+const FAVORITES_STORAGE_KEY = '@recipe_favorites';
+const BLOCKED_STORAGE_KEY = '@recipe_blocked';
+
+const DEFAULT_PANTRY: PantryItem[] = [
+  { name: 'chicken', lbs: '1', oz: '0' },
+  { name: 'garlic' },
+  { name: 'onion' },
+];
+
+const DEFAULT_STAPLES = ['salt', 'pepper', 'black pepper', 'sugar', 'flour', 'all-purpose flour'];
+const QUICK_ADD_ITEMS = ['chicken', 'garlic', 'onion', 'tomatoes', 'rice', 'eggs', 'pasta', 'beef', 'salmon', 'shrimp'];
+const TASTE_OPTIONS = ['Spicy', 'Savory', 'Vegan', 'Vegetarian', 'Seafood', 'Dessert'];
+
+const MEAT_AND_SEAFOOD_KEYWORDS = [
+  'chicken', 'beef', 'pork', 'lamb', 'bacon', 'sausage', 'ham', 'turkey',
+  'duck', 'veal', 'venison', 'prosciutto', 'salami', 'chorizo', 'mince',
+  'steak', 'ribs', 'brisket', 'meat', 'ground chuck', 'meatball',
+  'fish', 'salmon', 'tuna', 'shrimp', 'prawn', 'crab', 'lobster', 'cod',
+  'haddock', 'mackerel', 'sardine', 'anchovy', 'squid', 'calamari',
+  'octopus', 'mussel', 'clam', 'oyster', 'scallop', 'tilapia', 'trout', 'seafood',
+];
+
+const isMeatOrSeafood = (name: string): boolean => {
+  const lower = name.trim().toLowerCase();
+  return MEAT_AND_SEAFOOD_KEYWORDS.some((kw) => lower.includes(kw));
+};
+
+const sanitizeWeight = (value: string): string => value.replace(/[^0-9]/g, '');
+
+const getItemTotalOz = (item: PantryItem): number => {
+  const lbs = parseInt(item.lbs || '0', 10) || 0;
+  const oz = parseInt(item.oz || '0', 10) || 0;
+  return lbs * 16 + oz;
+};
+
+const formatOz = (totalOz: number): string => {
+  const rounded = Math.max(0, Math.round(totalOz));
+  const lbs = Math.floor(rounded / 16);
+  const oz = rounded % 16;
+  if (lbs > 0 && oz > 0) return `${lbs} lb ${oz} oz`;
+  if (lbs > 0) return `${lbs} lb`;
+  return `${oz} oz`;
+};
+
+const parseAmountNumber = (raw: string): number => {
+  const cleaned = raw.trim();
+  const mixed = cleaned.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  if (mixed) {
+    return parseInt(mixed[1], 10) + parseInt(mixed[2], 10) / parseInt(mixed[3], 10);
+  }
+  const frac = cleaned.match(/^(\d+)\/(\d+)$/);
+  if (frac) {
+    return parseInt(frac[1], 10) / parseInt(frac[2], 10);
+  }
+  return parseFloat(cleaned) || 0;
+};
+
+const parseWeightInOz = (ingredientLine: string): number | null => {
+  const lower = ingredientLine.toLowerCase();
+  const match = lower.match(
+    /(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)\s*(lbs?\.?|pounds?|oz\.?|ounces?|kg|kilograms?|g|grams?)\b/
+  );
+  if (!match) return null;
+
+  const amount = parseAmountNumber(match[1]);
+  const unit = match[2];
+
+  if (unit.startsWith('lb') || unit.startsWith('pound')) return Math.round(amount * 16);
+  if (unit.startsWith('oz') || unit.startsWith('ounce')) return Math.round(amount);
+  if (unit.startsWith('kg') || unit.startsWith('kilogram')) return Math.round(amount * 35.274);
+  if (unit === 'g' || unit.startsWith('gram')) return Math.round(amount / 28.3495);
+  return null;
+};
+
+export default function App() {
+  const [activeScreen, setActiveScreen] = useState<ActiveScreen>('recipes');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [expandedSection, setExpandedSection] = useState<MenuSection>(null);
+
+  const [inputText, setInputText] = useState('');
+  const [inputLbs, setInputLbs] = useState('');
+  const [inputOz, setInputOz] = useState('');
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [pantry, setPantry] = useState<PantryItem[]>(DEFAULT_PANTRY);
+  const [storageLoaded, setStorageLoaded] = useState(false);
+
+  const [regions, setRegions] = useState<string[]>([]);
+  const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
+  const [favorites, setFavorites] = useState<RecipeMatch[]>([]);
+  const [blockedRecipes, setBlockedRecipes] = useState<BlockedRecipe[]>([]);
+
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [recipes, setRecipes] = useState<RecipeMatch[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [randomLoading, setRandomLoading] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+
+  // Recipe Detail Modal state
+  const [modalVisible, setModalVisible] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [selectedMatch, setSelectedMatch] = useState<RecipeMatch | null>(null);
+  const [recipeDetail, setRecipeDetail] = useState<RecipeDetail | null>(null);
+
+  const pantryNames = useMemo(() => pantry.map((item) => item.name), [pantry]);
+  const activeFilterCount = (selectedRegion ? 1 : 0) + selectedTags.length;
+  const showAddWeightInputs = isMeatOrSeafood(inputText);
+
+  // Evaluate meat/seafood requirements for the "Make" button
+  const makeAnalysis = useMemo(() => {
+    if (!recipeDetail) {
+      return { canMake: false, deductions: {} as Record<string, number>, shortageReason: '' };
+    }
+
+    const deductions: Record<string, number> = {};
+    const shortages: string[] = [];
+
+    for (const line of recipeDetail.display_ingredients) {
+      if (!isMeatOrSeafood(line)) continue;
+
+      const lowerLine = line.toLowerCase();
+      const matchedItem = pantry.find(
+        (p) =>
+          isMeatOrSeafood(p.name) &&
+          (lowerLine.includes(p.name.toLowerCase()) || p.name.toLowerCase().includes(lowerLine))
+      );
+
+      const requiredOz = parseWeightInOz(line);
+
+      if (!matchedItem) {
+        shortages.push(`Missing ${line}`);
+        continue;
+      }
+
+      if (requiredOz !== null && requiredOz > 0) {
+        deductions[matchedItem.name] = (deductions[matchedItem.name] || 0) + requiredOz;
+      }
+    }
+
+    for (const [itemName, neededOz] of Object.entries(deductions)) {
+      const pantryItem = pantry.find((p) => p.name === itemName);
+      const availableOz = pantryItem ? getItemTotalOz(pantryItem) : 0;
+      if (availableOz < neededOz) {
+        shortages.push(
+          `Need ${formatOz(neededOz)} ${itemName} (have ${formatOz(availableOz)})`
+        );
+      }
+    }
+
+    return {
+      canMake: shortages.length === 0,
+      deductions,
+      shortageReason: shortages[0] || '',
+    };
+  }, [recipeDetail, pantry]);
+
+  // Load saved pantry, favorites, blocked list, and regions on startup
+  useEffect(() => {
+    const loadInitialData = async () => {
+      try {
+        const [savedPantry, savedFavorites, savedBlocked, regionsRes] = await Promise.all([
+          AsyncStorage.getItem(PANTRY_STORAGE_KEY),
+          AsyncStorage.getItem(FAVORITES_STORAGE_KEY),
+          AsyncStorage.getItem(BLOCKED_STORAGE_KEY),
+          supabase.rpc('get_regions'),
+        ]);
+        if (savedPantry !== null) {
+          const parsed = JSON.parse(savedPantry);
+          if (Array.isArray(parsed)) {
+            const normalized: PantryItem[] = parsed.map((entry) =>
+              typeof entry === 'string' ? { name: entry } : entry
+            );
+            setPantry(normalized);
+          }
+        }
+        if (savedFavorites !== null) setFavorites(JSON.parse(savedFavorites));
+        if (savedBlocked !== null) setBlockedRecipes(JSON.parse(savedBlocked));
+        if (!regionsRes.error && regionsRes.data) {
+          setRegions(regionsRes.data.map((r: { region: string }) => r.region));
+        }
+      } catch (err) {
+        console.error('Failed to load initial data:', err);
+      } finally {
+        setStorageLoaded(true);
+      }
+    };
+    loadInitialData();
+  }, []);
+
+  // Persist pantry
+  useEffect(() => {
+    if (!storageLoaded) return;
+    AsyncStorage.setItem(PANTRY_STORAGE_KEY, JSON.stringify(pantry)).catch((err) =>
+      console.error('Failed to save pantry:', err)
+    );
+  }, [pantry, storageLoaded]);
+
+  // Persist favorites
+  useEffect(() => {
+    if (!storageLoaded) return;
+    AsyncStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favorites)).catch((err) =>
+      console.error('Failed to save favorites:', err)
+    );
+  }, [favorites, storageLoaded]);
+
+  // Persist blocked recipes
+  useEffect(() => {
+    if (!storageLoaded) return;
+    AsyncStorage.setItem(BLOCKED_STORAGE_KEY, JSON.stringify(blockedRecipes)).catch((err) =>
+      console.error('Failed to save blocked recipes:', err)
+    );
+  }, [blockedRecipes, storageLoaded]);
+
+  // Debounced autocomplete query
+  useEffect(() => {
+    const trimmed = inputText.trim().toLowerCase();
+    if (trimmed.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('search_ingredients', {
+        search_term: trimmed,
+      });
+
+      if (!error && data) {
+        const filtered = data
+          .map((row: { name: string }) => row.name)
+          .filter((name: string) => !pantryNames.includes(name));
+        setSuggestions(filtered);
+      }
+    }, 200);
+
+    return () => clearTimeout(timer);
+  }, [inputText, pantryNames]);
+
+  const closeMenu = () => {
+    setMenuOpen(false);
+    setExpandedSection(null);
+  };
+
+  const toggleMenuSection = (section: MenuSection) => {
+    setExpandedSection((prev) => (prev === section ? null : section));
+  };
+
+  const addIngredient = (rawName: string, lbs?: string, oz?: string) => {
+    const cleaned = rawName.trim().toLowerCase();
+    if (cleaned && !pantryNames.includes(cleaned)) {
+      const newItem: PantryItem = isMeatOrSeafood(cleaned)
+        ? {
+            name: cleaned,
+            lbs: sanitizeWeight(lbs ?? inputLbs),
+            oz: sanitizeWeight(oz ?? inputOz),
+          }
+        : { name: cleaned };
+      setPantry([newItem, ...pantry]);
+    }
+    setInputText('');
+    setInputLbs('');
+    setInputOz('');
+    setSuggestions([]);
+  };
+
+  const updateWeight = (itemName: string, field: 'lbs' | 'oz', value: string) => {
+    const cleaned = sanitizeWeight(value);
+    setPantry((prev) =>
+      prev.map((item) =>
+        item.name === itemName ? { ...item, [field]: cleaned } : item
+      )
+    );
+  };
+
+  const removeIngredient = (itemName: string) => {
+    setPantry((prev) => prev.filter((i) => i.name !== itemName));
+  };
+
+  const confirmClearPantry = () => {
+    Alert.alert('Clear Pantry', 'Remove all ingredients from your pantry?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Clear All', style: 'destructive', onPress: () => setPantry([]) },
+    ]);
+  };
+
+  const handleMakeRecipe = () => {
+    if (!makeAnalysis.canMake) return;
+
+    const entries = Object.entries(makeAnalysis.deductions);
+    if (entries.length === 0) return;
+
+    const summaryLines: string[] = [];
+
+    setPantry((prev) =>
+      prev
+        .map((item) => {
+          const deductOz = makeAnalysis.deductions[item.name];
+          if (!deductOz) return item;
+
+          const remainingOz = Math.max(0, getItemTotalOz(item) - deductOz);
+          if (remainingOz === 0) {
+            summaryLines.push(`${item.name}: -${formatOz(deductOz)} (used up & removed)`);
+            return null;
+          }
+          const newLbs = Math.floor(remainingOz / 16);
+          const newOz = remainingOz % 16;
+          summaryLines.push(`${item.name}: -${formatOz(deductOz)} (${formatOz(remainingOz)} left)`);
+          return { ...item, lbs: String(newLbs), oz: String(newOz) };
+        })
+        .filter((item): item is PantryItem => item !== null)
+    );
+
+    Alert.alert('Pantry Updated', summaryLines.join('\n'));
+  };
+
+  const toggleTag = (tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const clearAllFilters = () => {
+    setSelectedRegion(null);
+    setSelectedTags([]);
+  };
+
+  const isFavorite = (recipeId: string) => favorites.some((fav) => fav.id === recipeId);
+
+  const toggleFavorite = (recipe: RecipeMatch) => {
+    setFavorites((prev) => {
+      const exists = prev.some((fav) => fav.id === recipe.id);
+      return exists ? prev.filter((fav) => fav.id !== recipe.id) : [recipe, ...prev];
+    });
+  };
+
+  const confirmBlockRecipe = (recipe: { id: string; title: string }) => {
+    Alert.alert(
+      'Block Recipe',
+      `Hide "${recipe.title}" from all future searches and lists?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Block',
+          style: 'destructive',
+          onPress: () => {
+            setBlockedRecipes((prev) =>
+              prev.some((b) => b.id === recipe.id)
+                ? prev
+                : [{ id: recipe.id, title: recipe.title }, ...prev]
+            );
+            setRecipes((prev) => prev.filter((r) => r.id !== recipe.id));
+            setFavorites((prev) => prev.filter((f) => f.id !== recipe.id));
+            if (selectedMatch?.id === recipe.id) {
+              closeRecipeDetail();
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const unblockRecipe = (recipeId: string) => {
+    setBlockedRecipes((prev) => prev.filter((b) => b.id !== recipeId));
+  };
+
+  const searchRecipes = async (overrideRegion?: string | null) => {
+    Keyboard.dismiss();
+    closeMenu();
+    setLoading(true);
+    setHasSearched(true);
+
+    const regionToUse = overrideRegion !== undefined ? overrideRegion : selectedRegion;
+    const excludedIds = blockedRecipes.map((b) => b.id);
+
+    const { data, error } = await supabase.rpc('match_recipes', {
+      user_pantry: pantryNames,
+      filter_region: regionToUse,
+      filter_tags: selectedTags.length > 0 ? selectedTags : null,
+      excluded_ids: excludedIds,
+    });
+
+    if (error) {
+      console.error('Supabase RPC Error:', error.message);
+      setRecipes([]);
+    } else {
+      setRecipes(data || []);
+    }
+    setLoading(false);
+  };
+
+  const handleSelectRegion = (region: string | null) => {
+    setSelectedRegion(region);
+    setExpandedSection(null);
+  };
+
+  const handleRandomRecipe = async () => {
+    Keyboard.dismiss();
+    closeMenu();
+    setRandomLoading(true);
+
+    const excludedIds = blockedRecipes.map((b) => b.id);
+
+    const { data, error } = await supabase.rpc('get_random_recipe', {
+      user_pantry: pantryNames,
+      filter_region: selectedRegion,
+      filter_tags: selectedTags.length > 0 ? selectedTags : null,
+      max_missing: 2,
+      excluded_ids: excludedIds,
+    });
+
+    setRandomLoading(false);
+
+    if (error) {
+      console.error('Random recipe error:', error.message);
+      Alert.alert('Error', 'Could not fetch a random recipe. Please try again.');
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      Alert.alert(
+        'No Close Matches',
+        'No unblocked recipes found with 2 or fewer missing ingredients. Try adding more pantry items or clearing a filter.'
+      );
+      return;
+    }
+
+    openRecipeDetail(data[0]);
+  };
+
+  const openRecipeDetail = async (match: RecipeMatch) => {
+    closeMenu();
+    setSelectedMatch(match);
+    setRecipeDetail(null);
+    setModalVisible(true);
+    setDetailLoading(true);
+
+    const { data, error } = await supabase
+      .from('recipes')
+      .select('*')
+      .eq('id', match.id)
+      .single();
+
+    if (error) {
+      console.error('Error fetching recipe details:', error.message);
+    } else {
+      setRecipeDetail(data);
+    }
+    setDetailLoading(false);
+  };
+
+  const closeRecipeDetail = () => {
+    setModalVisible(false);
+    setSelectedMatch(null);
+    setRecipeDetail(null);
+  };
+
+  const isIngredientMissing = (displayIngredient: string): boolean => {
+    const lower = displayIngredient.toLowerCase();
+    const effectivePantry = [...pantryNames, ...DEFAULT_STAPLES];
+    return !effectivePantry.some((item) => lower.includes(item.toLowerCase()));
+  };
+
+  const renderRecipeCard = ({ item }: { item: RecipeMatch }) => {
+    const bookmarked = isFavorite(item.id);
+    return (
+      <TouchableOpacity
+        style={styles.card}
+        activeOpacity={0.75}
+        onPress={() => openRecipeDetail(item)}
+      >
+        <View style={styles.cardHeader}>
+          <Text style={styles.cardTitle}>{item.title}</Text>
+          <View style={styles.cardActions}>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={() => toggleFavorite(item)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={[styles.bookmarkIcon, bookmarked && styles.bookmarkIconActive]}>
+                {bookmarked ? '★' : '☆'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={() => confirmBlockRecipe(item)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={styles.blockIcon}>⊘</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={styles.metaRow}>
+          <Text style={styles.regionBadge}>{item.region}</Text>
+          <Text style={styles.tagsText} numberOfLines={1}>
+            {item.tags.join(' • ')}
+          </Text>
+        </View>
+
+        {item.missing_count === 0 ? (
+          <View style={styles.readyPill}>
+            <Text style={styles.readyBadge}>✓ Ready to Cook (0 missing)</Text>
+          </View>
+        ) : (
+          <Text style={styles.missingText}>
+            Missing {item.missing_count}: {item.missing_ingredients.slice(0, 4).join(', ')}
+            {item.missing_count > 4 ? '...' : ''}
+          </Text>
+        )}
+      </TouchableOpacity>
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.content}>
+        {activeScreen === 'recipes' ? (
+          /* ================= RECIPES SCREEN ================= */
+          <>
+            <View style={styles.topHeaderRow}>
+              <View style={styles.headerLeft}>
+                <TouchableOpacity
+                  style={[
+                    styles.hamburgerBtn,
+                    (menuOpen || activeFilterCount > 0) && styles.hamburgerBtnActive,
+                  ]}
+                  onPress={() => {
+                    setMenuOpen((prev) => !prev);
+                    setExpandedSection(null);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.hamburgerIcon,
+                      (menuOpen || activeFilterCount > 0) && styles.hamburgerIconActive,
+                    ]}
+                  >
+                    ☰
+                  </Text>
+                  {activeFilterCount > 0 && (
+                    <View style={styles.filterBadge}>
+                      <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+                <Text style={styles.header}>Recipes</Text>
+              </View>
+
+              <TouchableOpacity
+                style={styles.pantryPillBtn}
+                onPress={() => {
+                  closeMenu();
+                  setActiveScreen('pantry');
+                }}
+              >
+                <Text style={styles.pantryPillText}>
+                  Pantry: {pantry.length} →
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Triple-Line Context Menu Dropdown */}
+            {menuOpen && (
+              <View style={styles.contextMenu}>
+                {/* 1. Taste Dropdown */}
+                <TouchableOpacity
+                  style={styles.contextRow}
+                  onPress={() => toggleMenuSection('taste')}
+                >
+                  <Text style={styles.contextRowTitle}>
+                    Taste {selectedTags.length > 0 ? `(${selectedTags.length})` : ''}
+                  </Text>
+                  <Text style={styles.contextRowChevron}>
+                    {expandedSection === 'taste' ? '▴' : '▾'}
+                  </Text>
+                </TouchableOpacity>
+                {expandedSection === 'taste' && (
+                  <View style={styles.subDropdown}>
+                    {TASTE_OPTIONS.map((tag) => {
+                      const active = selectedTags.includes(tag);
+                      return (
+                        <TouchableOpacity
+                          key={tag}
+                          style={[styles.subItem, active && styles.subItemActive]}
+                          onPress={() => toggleTag(tag)}
+                        >
+                          <Text style={[styles.subItemText, active && styles.subItemTextActive]}>
+                            {active ? '✓  ' : '○  '}{tag}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {/* 2. Region Dropdown */}
+                <TouchableOpacity
+                  style={styles.contextRow}
+                  onPress={() => toggleMenuSection('region')}
+                >
+                  <Text style={styles.contextRowTitle} numberOfLines={1}>
+                    Region: {selectedRegion ? selectedRegion : 'All'}
+                  </Text>
+                  <Text style={styles.contextRowChevron}>
+                    {expandedSection === 'region' ? '▴' : '▾'}
+                  </Text>
+                </TouchableOpacity>
+                {expandedSection === 'region' && (
+                  <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
+                    <TouchableOpacity
+                      style={[
+                        styles.subItem,
+                        selectedRegion === null && styles.subItemActive,
+                      ]}
+                      onPress={() => handleSelectRegion(null)}
+                    >
+                      <Text
+                        style={[
+                          styles.subItemText,
+                          selectedRegion === null && styles.subItemTextActive,
+                        ]}
+                      >
+                        All Regions
+                      </Text>
+                    </TouchableOpacity>
+                    {regions.map((region) => (
+                      <TouchableOpacity
+                        key={region}
+                        style={[
+                          styles.subItem,
+                          selectedRegion === region && styles.subItemActive,
+                        ]}
+                        onPress={() => handleSelectRegion(region)}
+                      >
+                        <Text
+                          style={[
+                            styles.subItemText,
+                            selectedRegion === region && styles.subItemTextActive,
+                          ]}
+                        >
+                          {region}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                )}
+
+                {/* 3. Favorites Dropdown */}
+                <TouchableOpacity
+                  style={styles.contextRow}
+                  onPress={() => toggleMenuSection('favorites')}
+                >
+                  <Text style={styles.contextRowTitle}>
+                    Favorites ({favorites.length})
+                  </Text>
+                  <Text style={styles.contextRowChevron}>
+                    {expandedSection === 'favorites' ? '▴' : '▾'}
+                  </Text>
+                </TouchableOpacity>
+                {expandedSection === 'favorites' && (
+                  <View style={styles.subDropdown}>
+                    {favorites.length === 0 ? (
+                      <Text style={styles.dropdownEmpty}>
+                        No favorites yet. Tap ☆ on any recipe to save it.
+                      </Text>
+                    ) : (
+                      <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
+                        {favorites.map((fav) => (
+                          <View key={fav.id} style={styles.favoriteDropdownRow}>
+                            <TouchableOpacity
+                              style={{ flex: 1 }}
+                              onPress={() => openRecipeDetail(fav)}
+                            >
+                              <Text style={styles.subItemText} numberOfLines={1}>
+                                {fav.title}
+                              </Text>
+                              <Text style={styles.favoriteSubText}>{fav.region}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => toggleFavorite(fav)}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            >
+                              <Text style={styles.removeFavText}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
+                        ))}
+                      </ScrollView>
+                    )}
+                  </View>
+                )}
+
+                {/* 4. Random Action + Apply Row */}
+                <View style={styles.contextFooter}>
+                  <TouchableOpacity
+                    style={styles.randomMenuBtn}
+                    onPress={handleRandomRecipe}
+                    disabled={randomLoading}
+                  >
+                    {randomLoading ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Text style={styles.randomMenuBtnText}>Random</Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.applyMenuBtn}
+                    onPress={() => searchRecipes()}
+                  >
+                    <Text style={styles.applyMenuBtnText}>Apply & Search</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
+            {/* Active Filters Summary Strip */}
+            {activeFilterCount > 0 && !menuOpen && (
+              <View style={styles.activeFiltersStrip}>
+                <Text style={styles.activeFiltersText} numberOfLines={1}>
+                  Active: {[selectedRegion, ...selectedTags].filter(Boolean).join(' • ')}
+                </Text>
+                <TouchableOpacity onPress={clearAllFilters}>
+                  <Text style={styles.clearFiltersLink}>Clear</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Find Recipes CTA */}
+            <TouchableOpacity style={styles.searchButton} onPress={() => searchRecipes()}>
+              <Text style={styles.searchButtonText}>Find Matching Recipes</Text>
+            </TouchableOpacity>
+
+            {/* Results List */}
+            {loading ? (
+              <ActivityIndicator size="large" color="#2e7d32" style={{ marginTop: 32 }} />
+            ) : (
+              <FlatList
+                data={recipes}
+                keyExtractor={(item) => item.id}
+                contentContainerStyle={{ paddingBottom: 24 }}
+                showsVerticalScrollIndicator={false}
+                ListEmptyComponent={
+                  hasSearched ? (
+                    <View style={styles.emptyStateBox}>
+                      <Text style={styles.emptyText}>No matching recipes found.</Text>
+                      <TouchableOpacity
+                        style={styles.emptyActionBtn}
+                        onPress={() => setActiveScreen('pantry')}
+                      >
+                        <Text style={styles.emptyActionText}>Update My Pantry</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <View style={styles.emptyStateBox}>
+                      <Text style={styles.emptyText}>
+                        Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter by Taste and Region.
+                      </Text>
+                    </View>
+                  )
+                }
+                renderItem={renderRecipeCard}
+              />
+            )}
+          </>
+        ) : (
+          /* ================= MY PANTRY SCREEN ================= */
+          <>
+            <View style={styles.topHeaderRow}>
+              <View>
+                <Text style={styles.header}>My Pantry</Text>
+                <Text style={styles.staplesBanner}>
+                  Always stocked: Salt, Pepper, Sugar, Flour
+                </Text>
+              </View>
+              {pantry.length > 0 && (
+                <TouchableOpacity onPress={confirmClearPantry}>
+                  <Text style={styles.clearText}>Clear All</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <ScrollView
+              style={styles.editorScroll}
+              contentContainerStyle={styles.editorContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {/* Add Ingredient Card */}
+              <View style={styles.panelCard}>
+                <Text style={styles.panelLabel}>Add to Pantry</Text>
+                <View style={styles.inputRow}>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Type an ingredient (e.g., salmon)..."
+                    placeholderTextColor="#888"
+                    value={inputText}
+                    onChangeText={setInputText}
+                    onSubmitEditing={() => addIngredient(inputText)}
+                    returnKeyType="done"
+                    autoCorrect={false}
+                  />
+                  <TouchableOpacity
+                    style={styles.addButton}
+                    onPress={() => addIngredient(inputText)}
+                  >
+                    <Text style={styles.addButtonText}>Add</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* Optional Weight Inputs when typing a Meat or Seafood item */}
+                {showAddWeightInputs && (
+                  <View style={styles.addWeightRow}>
+                    <Text style={styles.weightPromptLabel}>Weight:</Text>
+                    <TextInput
+                      style={styles.weightInput}
+                      placeholder="0"
+                      placeholderTextColor="#888"
+                      keyboardType="number-pad"
+                      maxLength={3}
+                      value={inputLbs}
+                      onChangeText={(val) => setInputLbs(sanitizeWeight(val))}
+                    />
+                    <Text style={styles.weightUnit}>lb</Text>
+                    <TextInput
+                      style={styles.weightInput}
+                      placeholder="0"
+                      placeholderTextColor="#888"
+                      keyboardType="number-pad"
+                      maxLength={2}
+                      value={inputOz}
+                      onChangeText={(val) => setInputOz(sanitizeWeight(val))}
+                    />
+                    <Text style={styles.weightUnit}>oz</Text>
+                  </View>
+                )}
+
+                {/* Autocomplete Suggestions */}
+                {suggestions.length > 0 && (
+                  <View style={styles.suggestionsBox}>
+                    {suggestions.map((item) => (
+                      <TouchableOpacity
+                        key={item}
+                        style={styles.suggestionItem}
+                        onPress={() => addIngredient(item)}
+                      >
+                        <Text style={styles.suggestionText}>+ {item}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+
+                {/* Quick-Add Suggestions */}
+                <Text style={styles.subLabel}>Quick Add</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.quickAddRow}
+                >
+                  {QUICK_ADD_ITEMS.filter((item) => !pantryNames.includes(item)).map((item) => (
+                    <TouchableOpacity
+                      key={item}
+                      style={styles.quickChip}
+                      onPress={() => addIngredient(item, '', '')}
+                    >
+                      <Text style={styles.quickChipText}>+ {item}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+
+              {/* On-Hand Pantry Inventory List */}
+              <View style={styles.panelCard}>
+                <Text style={styles.panelLabel}>
+                  On Hand ({pantry.length})
+                </Text>
+
+                {pantry.length === 0 ? (
+                  <Text style={styles.emptyPantryHint}>
+                    Your pantry is empty. Add ingredients above to start matching recipes.
+                  </Text>
+                ) : (
+                  pantry.map((item) => {
+                    const trackWeight = isMeatOrSeafood(item.name);
+                    return (
+                      <View key={item.name} style={styles.pantryListRow}>
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                          <Text style={styles.pantryListText}>{item.name}</Text>
+                          {trackWeight && (
+                            <View style={styles.inlineWeightRow}>
+                              <TextInput
+                                style={styles.weightInputSmall}
+                                placeholder="0"
+                                placeholderTextColor="#999"
+                                keyboardType="number-pad"
+                                maxLength={3}
+                                value={item.lbs ?? ''}
+                                onChangeText={(val) => updateWeight(item.name, 'lbs', val)}
+                              />
+                              <Text style={styles.weightUnit}>lb</Text>
+                              <TextInput
+                                style={styles.weightInputSmall}
+                                placeholder="0"
+                                placeholderTextColor="#999"
+                                keyboardType="number-pad"
+                                maxLength={2}
+                                value={item.oz ?? ''}
+                                onChangeText={(val) => updateWeight(item.name, 'oz', val)}
+                              />
+                              <Text style={styles.weightUnit}>oz</Text>
+                            </View>
+                          )}
+                        </View>
+                        <TouchableOpacity
+                          style={styles.removeItemBtn}
+                          onPress={() => removeIngredient(item.name)}
+                        >
+                          <Text style={styles.removeItemText}>Remove</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+
+              {/* Blocked Recipes Management */}
+              {blockedRecipes.length > 0 && (
+                <View style={styles.panelCard}>
+                  <View style={styles.panelHeaderRow}>
+                    <Text style={styles.panelLabel}>
+                      Blocked Recipes ({blockedRecipes.length})
+                    </Text>
+                    <TouchableOpacity onPress={() => setBlockedRecipes([])}>
+                      <Text style={styles.clearText}>Unblock All</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {blockedRecipes.map((b) => (
+                    <View key={b.id} style={styles.blockedRow}>
+                      <Text style={styles.blockedTitle} numberOfLines={1}>
+                        {b.title}
+                      </Text>
+                      <TouchableOpacity onPress={() => unblockRecipe(b.id)}>
+                        <Text style={styles.unblockText}>Unblock</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </ScrollView>
+
+            {/* Pinned Return to Recipe Search Button */}
+            <TouchableOpacity
+              style={styles.returnSearchBtn}
+              onPress={() => {
+                Keyboard.dismiss();
+                setActiveScreen('recipes');
+                searchRecipes();
+              }}
+            >
+              <Text style={styles.returnSearchBtnText}>
+                Done — Return to Recipe Search
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </View>
+
+      {/* Bottom Navigation Bar */}
+      <View style={styles.tabBar}>
+        <TouchableOpacity
+          style={styles.tabButton}
+          onPress={() => {
+            closeMenu();
+            setActiveScreen('recipes');
+          }}
+        >
+          <Text style={[styles.tabText, activeScreen === 'recipes' && styles.tabTextActive]}>
+            Recipes
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.tabButton}
+          onPress={() => {
+            closeMenu();
+            setActiveScreen('pantry');
+          }}
+        >
+          <Text style={[styles.tabText, activeScreen === 'pantry' && styles.tabTextActive]}>
+            My Pantry ({pantry.length})
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Recipe Detail Modal */}
+      <Modal
+        visible={modalVisible}
+        animationType="slide"
+        onRequestClose={closeRecipeDetail}
+      >
+        <SafeAreaView style={styles.modalContainer}>
+          <View style={styles.modalTopBar}>
+            <TouchableOpacity onPress={closeRecipeDetail} style={styles.closeButton}>
+              <Text style={styles.closeButtonText}>← Back</Text>
+            </TouchableOpacity>
+            {selectedMatch && (
+              <View style={styles.modalTopRight}>
+                <Text style={styles.regionBadge}>{selectedMatch.region}</Text>
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  onPress={() => toggleFavorite(selectedMatch)}
+                >
+                  <Text
+                    style={[
+                      styles.bookmarkIcon,
+                      isFavorite(selectedMatch.id) && styles.bookmarkIconActive,
+                    ]}
+                  >
+                    {isFavorite(selectedMatch.id) ? '★' : '☆'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.iconBtn}
+                  onPress={() => confirmBlockRecipe(selectedMatch)}
+                >
+                  <Text style={styles.blockIcon}>⊘</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+
+          {detailLoading || !recipeDetail ? (
+            <ActivityIndicator size="large" color="#2e7d32" style={{ marginTop: 40 }} />
+          ) : (
+            <ScrollView contentContainerStyle={styles.modalScroll}>
+              {recipeDetail.image_url && (
+                <Image
+                  source={{ uri: recipeDetail.image_url }}
+                  style={styles.heroImage}
+                />
+              )}
+
+              <Text style={styles.modalTitle}>{recipeDetail.title}</Text>
+              <Text style={styles.modalTags}>{recipeDetail.tags.join(' • ')}</Text>
+
+              {/* Make Button (Deducts Meat & Seafood from My Pantry) */}
+              <View style={styles.makeSection}>
+                <TouchableOpacity
+                  style={[
+                    styles.makeBtn,
+                    !makeAnalysis.canMake && styles.makeBtnDisabled,
+                  ]}
+                  disabled={!makeAnalysis.canMake}
+                  onPress={handleMakeRecipe}
+                >
+                  <Text
+                    style={[
+                      styles.makeBtnText,
+                      !makeAnalysis.canMake && styles.makeBtnTextDisabled,
+                    ]}
+                  >
+                    Make
+                  </Text>
+                </TouchableOpacity>
+                {!makeAnalysis.canMake && !!makeAnalysis.shortageReason && (
+                  <Text style={styles.makeShortageText}>
+                    {makeAnalysis.shortageReason}
+                  </Text>
+                )}
+              </View>
+
+              <Text style={styles.sectionTitle}>Ingredients</Text>
+              <View style={styles.ingredientList}>
+                {recipeDetail.display_ingredients.map((ing, index) => {
+                  const missing = isIngredientMissing(ing);
+                  return (
+                    <View
+                      key={`${ing}-${index}`}
+                      style={[
+                        styles.ingredientRow,
+                        missing ? styles.ingredientMissingBg : styles.ingredientOwnedBg,
+                      ]}
+                    >
+                      <Text style={missing ? styles.missingIcon : styles.ownedIcon}>
+                        {missing ? '✕' : '✓'}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.ingredientText,
+                          missing ? styles.ingredientMissingText : styles.ingredientOwnedText,
+                        ]}
+                      >
+                        {ing}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.sectionTitle}>Instructions</Text>
+              {recipeDetail.instructions.map((step, index) => (
+                <View key={index} style={styles.stepRow}>
+                  <Text style={styles.stepNumber}>{index + 1}.</Text>
+                  <Text style={styles.stepText}>{step}</Text>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+        </SafeAreaView>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#f4f6f8',
+    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) + 8 : 8,
+  },
+  content: { flex: 1, paddingHorizontal: 16 },
+  topHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  hamburgerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#d0d5dd',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  hamburgerBtnActive: {
+    backgroundColor: '#e8f5e9',
+    borderColor: '#2e7d32',
+  },
+  hamburgerIcon: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#1a1a1a',
+  },
+  hamburgerIconActive: {
+    color: '#1b4332',
+  },
+  filterBadge: {
+    backgroundColor: '#2e7d32',
+    borderRadius: 10,
+    minWidth: 18,
+    height: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6,
+    paddingHorizontal: 4,
+  },
+  filterBadgeText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  header: { fontSize: 26, fontWeight: '700', color: '#1a1a1a' },
+  staplesBanner: { fontSize: 12, color: '#666', marginTop: 2 },
+  pantryPillBtn: {
+    backgroundColor: '#e8f5e9',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  pantryPillText: { color: '#1b4332', fontWeight: '700', fontSize: 13 },
+
+  // Triple-Line Context Menu
+  contextMenu: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#d0d5dd',
+    borderRadius: 12,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  contextRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f3f5',
+  },
+  contextRowTitle: { fontSize: 15, fontWeight: '600', color: '#1a1a1a', flex: 1 },
+  contextRowChevron: { fontSize: 14, color: '#555', marginLeft: 8 },
+  subDropdown: {
+    backgroundColor: '#f8f9fa',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e6e8eb',
+  },
+  subDropdownScroll: {
+    maxHeight: 190,
+    backgroundColor: '#f8f9fa',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e6e8eb',
+  },
+  subItem: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eef0f2',
+  },
+  subItemActive: { backgroundColor: '#e8f5e9' },
+  subItemText: { fontSize: 14, color: '#333' },
+  subItemTextActive: { color: '#1b4332', fontWeight: '700' },
+  dropdownEmpty: {
+    padding: 14,
+    textAlign: 'center',
+    color: '#666',
+    fontSize: 13,
+  },
+  favoriteDropdownRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eef0f2',
+  },
+  favoriteSubText: { fontSize: 12, color: '#666', marginTop: 2 },
+  removeFavText: { fontSize: 15, color: '#999', paddingLeft: 12 },
+  contextFooter: {
+    flexDirection: 'row',
+    gap: 8,
+    padding: 12,
+    backgroundColor: '#fff',
+  },
+  randomMenuBtn: {
+    flex: 1,
+    backgroundColor: '#1a1a1a',
+    paddingVertical: 11,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  randomMenuBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  applyMenuBtn: {
+    flex: 1,
+    backgroundColor: '#2e7d32',
+    paddingVertical: 11,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  applyMenuBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+
+  // Active Filters Strip
+  activeFiltersStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#e8f5e9',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    marginBottom: 10,
+  },
+  activeFiltersText: { fontSize: 13, color: '#1b4332', fontWeight: '600', flex: 1, marginRight: 8 },
+  clearFiltersLink: { fontSize: 13, color: '#b02a37', fontWeight: '700' },
+
+  searchButton: {
+    backgroundColor: '#2e7d32',
+    paddingVertical: 13,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  searchButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+
+  // Pantry Screen Cards & List
+  editorScroll: { flex: 1 },
+  editorContent: { paddingBottom: 16 },
+  panelCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#e6e8eb',
+  },
+  panelHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  panelLabel: { fontSize: 15, fontWeight: '700', color: '#1a1a1a', marginBottom: 8 },
+  subLabel: { fontSize: 12, fontWeight: '600', color: '#666', marginTop: 10, marginBottom: 6 },
+  clearText: { fontSize: 13, color: '#b02a37', fontWeight: '600' },
+  emptyPantryHint: { fontSize: 13, color: '#888', fontStyle: 'italic' },
+
+  inputRow: { flexDirection: 'row' },
+  input: {
+    flex: 1,
+    backgroundColor: '#f8f9fa',
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    height: 44,
+    color: '#1a1a1a',
+  },
+  addButton: {
+    backgroundColor: '#1a1a1a',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+    borderRadius: 8,
+    marginLeft: 8,
+  },
+  addButtonText: { color: '#fff', fontWeight: '600' },
+
+  // Weight Inputs for Meat & Seafood (Android-safe sizing & vertical alignment)
+  addWeightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 10,
+    gap: 6,
+  },
+  weightPromptLabel: { fontSize: 13, fontWeight: '600', color: '#444', marginRight: 4 },
+  weightInput: {
+    width: 62,
+    height: 40,
+    backgroundColor: '#f8f9fa',
+    borderWidth: 1,
+    borderColor: '#d0d5dd',
+    borderRadius: 8,
+    textAlign: 'center',
+    textAlignVertical: 'center',
+    paddingVertical: 0,
+    paddingHorizontal: 6,
+    color: '#1a1a1a',
+    fontSize: 15,
+  },
+  inlineWeightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 6,
+    gap: 6,
+  },
+  weightInputSmall: {
+    width: 58,
+    height: 38,
+    backgroundColor: '#f8f9fa',
+    borderWidth: 1,
+    borderColor: '#d0d5dd',
+    borderRadius: 8,
+    textAlign: 'center',
+    textAlignVertical: 'center',
+    paddingVertical: 0,
+    paddingHorizontal: 6,
+    color: '#1a1a1a',
+    fontSize: 15,
+  },
+  weightUnit: { fontSize: 14, color: '#555', fontWeight: '600', marginRight: 4 },
+
+  suggestionsBox: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  suggestionItem: {
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  suggestionText: { fontSize: 14, color: '#1a1a1a' },
+
+  quickAddRow: { flexGrow: 0 },
+  quickChip: {
+    backgroundColor: '#f1f3f5',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    marginRight: 8,
+  },
+  quickChipText: { fontSize: 13, color: '#333' },
+
+  // Dedicated Pantry Inventory Rows
+  pantryListRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f3f5',
+  },
+  pantryListText: {
+    fontSize: 15,
+    color: '#1a1a1a',
+    fontWeight: '600',
+    textTransform: 'capitalize',
+  },
+  removeItemBtn: {
+    backgroundColor: '#fdecea',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  removeItemText: { fontSize: 12, fontWeight: '700', color: '#b02a37' },
+
+  // Blocked Recipes Management
+  blockedRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f3f5',
+  },
+  blockedTitle: { fontSize: 14, color: '#555', flex: 1, marginRight: 10 },
+  unblockText: { fontSize: 13, fontWeight: '700', color: '#2e7d32' },
+
+  // Pinned Return Button
+  returnSearchBtn: {
+    backgroundColor: '#2e7d32',
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 8,
+    marginBottom: 12,
+  },
+  returnSearchBtnText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+
+  // Recipe Cards
+  emptyStateBox: { alignItems: 'center', marginTop: 40, paddingHorizontal: 20 },
+  emptyText: { textAlign: 'center', color: '#666', fontSize: 15 },
+  emptyActionBtn: {
+    marginTop: 14,
+    backgroundColor: '#e8f5e9',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  emptyActionText: { color: '#2e7d32', fontWeight: '700' },
+
+  card: {
+    backgroundColor: '#fff',
+    padding: 15,
+    borderRadius: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#e6e8eb',
+  },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardTitle: { fontSize: 16, fontWeight: '700', color: '#1a1a1a', flex: 1, marginRight: 8 },
+  cardActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  iconBtn: { padding: 2 },
+  bookmarkIcon: { fontSize: 22, color: '#999' },
+  bookmarkIconActive: { color: '#e6a800' },
+  blockIcon: { fontSize: 20, color: '#b02a37' },
+  metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, marginBottom: 8 },
+  regionBadge: {
+    fontSize: 12,
+    color: '#555',
+    backgroundColor: '#f1f3f5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    marginRight: 8,
+  },
+  tagsText: { fontSize: 12, color: '#2e7d32', flex: 1 },
+  readyPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#e8f5e9',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  readyBadge: { fontSize: 13, fontWeight: '700', color: '#1b4332' },
+  missingText: { fontSize: 13, color: '#b02a37' },
+
+  // Bottom Navigation Bar
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+    paddingVertical: 12,
+  },
+  tabButton: { flex: 1, alignItems: 'center' },
+  tabText: { fontSize: 15, fontWeight: '600', color: '#777' },
+  tabTextActive: { color: '#2e7d32', fontWeight: '700' },
+
+  // Modal styles
+  modalContainer: {
+    flex: 1,
+    backgroundColor: '#fff',
+    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight || 24 : 0,
+  },
+  modalTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+  },
+  modalTopRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  closeButton: { paddingVertical: 4, paddingRight: 12 },
+  closeButtonText: { fontSize: 16, fontWeight: '600', color: '#2e7d32' },
+  modalScroll: { padding: 16, paddingBottom: 48 },
+  heroImage: {
+    width: '100%',
+    height: 220,
+    borderRadius: 12,
+    marginBottom: 16,
+    backgroundColor: '#eee',
+  },
+  modalTitle: { fontSize: 24, fontWeight: '700', color: '#1a1a1a' },
+  modalTags: { fontSize: 13, color: '#2e7d32', marginTop: 4, marginBottom: 14 },
+
+  // Make Button Section
+  makeSection: { marginBottom: 16 },
+  makeBtn: {
+    backgroundColor: '#2e7d32',
+    paddingVertical: 13,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  makeBtnDisabled: {
+    backgroundColor: '#d0d5dd',
+  },
+  makeBtnText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  makeBtnTextDisabled: {
+    color: '#777',
+  },
+  makeShortageText: {
+    fontSize: 12,
+    color: '#b02a37',
+    marginTop: 6,
+    textAlign: 'center',
+  },
+
+  sectionTitle: { fontSize: 18, fontWeight: '700', color: '#1a1a1a', marginBottom: 10, marginTop: 8 },
+  ingredientList: { marginBottom: 16 },
+  ingredientRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginBottom: 6,
+  },
+  ingredientOwnedBg: { backgroundColor: '#edf7ed' },
+  ingredientMissingBg: { backgroundColor: '#fdecea' },
+  ownedIcon: { color: '#1b4332', fontWeight: '700', marginRight: 10, fontSize: 15 },
+  missingIcon: { color: '#b02a37', fontWeight: '700', marginRight: 10, fontSize: 15 },
+  ingredientText: { fontSize: 15, flex: 1 },
+  ingredientOwnedText: { color: '#1b4332' },
+  ingredientMissingText: { color: '#b02a37', fontWeight: '500' },
+  stepRow: { flexDirection: 'row', marginBottom: 12 },
+  stepNumber: { fontSize: 15, fontWeight: '700', color: '#2e7d32', width: 26 },
+  stepText: { fontSize: 15, color: '#333', flex: 1, lineHeight: 22 },
+});
