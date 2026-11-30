@@ -1,4 +1,4 @@
-Find and import more recipes
+Find and import more recipes - Scan from books and upload to database how? Camera based maybe, start with older/local recipes
 Add function for users to add recipes
 Add calender and ability to assign recipes to days
 Make secure for users, run security checks on database
