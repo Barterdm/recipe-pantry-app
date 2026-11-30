@@ -1,0 +1,6 @@
+Find and import more recipes
+Add function for users to add recipes
+Add calender and ability to assign recipes to days
+Make secure for users, run security checks on database
+Send to friends for testing
+Publish to IOS and Play store, charge or only take donations??
