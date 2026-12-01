@@ -34,6 +34,7 @@ type RecipeMatch = {
   id: string;
   title: string;
   region: string;
+  course?: string;
   tags: string[];
   missing_ingredients: string[];
   missing_count: number;
@@ -43,6 +44,7 @@ type RecipeDetail = {
   id: string;
   title: string;
   region: string;
+  course?: string;
   tags: string[];
   display_ingredients: string[];
   normalized_ingredients: string[];
@@ -60,7 +62,7 @@ type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'S
 type WeeklyPlan = Record<DayOfWeek, RecipeMatch[]>;
 
 type ActiveScreen = 'recipes' | 'pantry' | 'calendar' | 'add';
-type MenuSection = 'taste' | 'region' | 'favorites' | 'calendar' | 'donate' | null;
+type MenuSection = 'course' | 'taste' | 'region' | 'favorites' | 'calendar' | 'donate' | null;
 
 const TIP_TIERS = [
   { sku: 'pantry_pal_tip_2', label: '☕ Coffee', fallbackPrice: '$1.99' },
@@ -114,6 +116,7 @@ const DEFAULT_STAPLES = [
 ];
 
 const QUICK_ADD_ITEMS = ['chicken', 'garlic', 'onion', 'tomatoes', 'rice', 'eggs', 'pasta', 'beef', 'salmon', 'shrimp'];
+const COURSE_OPTIONS = ['Main', 'Side', 'Sauce', 'Dessert'];
 const TASTE_OPTIONS = ['Spicy', 'Savory', 'Vegan', 'Vegetarian', 'Seafood', 'Dessert'];
 
 const MEAT_AND_SEAFOOD_KEYWORDS = [
@@ -275,6 +278,7 @@ export default function App() {
   const [minSplashElapsed, setMinSplashElapsed] = useState(false);
 
   const [regions, setRegions] = useState<string[]>([]);
+  const [selectedCourse, setSelectedCourse] = useState<string | null>(null);
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<RecipeMatch[]>([]);
   const [blockedRecipes, setBlockedRecipes] = useState<BlockedRecipe[]>([]);
@@ -282,6 +286,7 @@ export default function App() {
 
   // Add Recipe Form State (submits to Supabase)
   const [newTitle, setNewTitle] = useState('');
+  const [newCourse, setNewCourse] = useState<string>('Main');
   const [newRegion, setNewRegion] = useState('');
   const [newTags, setNewTags] = useState<string[]>(['Savory']);
   const [newIngredientsText, setNewIngredientsText] = useState('');
@@ -307,7 +312,8 @@ export default function App() {
   const [recipeDetail, setRecipeDetail] = useState<RecipeDetail | null>(null);
 
   const pantryNames = useMemo(() => pantry.map((item) => item.name), [pantry]);
-  const activeFilterCount = (selectedRegion ? 1 : 0) + selectedTags.length;
+  const activeFilterCount =
+    (selectedCourse ? 1 : 0) + (selectedRegion ? 1 : 0) + selectedTags.length;
   const showAddWeightInputs = isMeatOrSeafood(inputText);
 
   const totalPlannedMeals = useMemo(
@@ -324,7 +330,7 @@ export default function App() {
     const deductions: Record<string, number> = {};
     const shortages: string[] = [];
 
-    for (const line of recipeDetail.display_ingredients) {
+    for (const line of recipeDetail.display_ingredients || []) {
       if (!isMeatOrSeafood(line)) continue;
 
       const lowerLine = line.toLowerCase();
@@ -642,6 +648,7 @@ export default function App() {
         p_display_ingredients: displayIngredients,
         p_normalized_ingredients: normalizedIngredients,
         p_instructions: instructions,
+        p_course: newCourse,
       });
 
       const timeoutPromise = new Promise<never>((_, reject) =>
@@ -665,6 +672,7 @@ export default function App() {
       }
 
       setNewTitle('');
+      setNewCourse('Main');
       setNewRegion('');
       setNewTags(['Savory']);
       setNewIngredientsText('');
@@ -674,7 +682,7 @@ export default function App() {
       await fetchRegions();
       Alert.alert(
         'Saved to Database',
-        `"${title}" passed validation and is now live in the recipe database.`
+        `"${title}" (${newCourse}) passed validation and is now live in the recipe database.`
       );
       setActiveScreen('recipes');
       searchRecipes();
@@ -748,6 +756,7 @@ export default function App() {
   };
 
   const clearAllFilters = () => {
+    setSelectedCourse(null);
     setSelectedRegion(null);
     setSelectedTags([]);
   };
@@ -807,6 +816,7 @@ export default function App() {
         filter_region: regionToUse,
         filter_tags: selectedTags.length > 0 ? selectedTags : null,
         excluded_ids: excludedIds,
+        filter_course: selectedCourse,
       });
 
       if (error) {
@@ -831,11 +841,17 @@ export default function App() {
     }
   };
 
+  const handleSelectCourse = (course: string | null) => {
+    setSelectedCourse(course);
+    setExpandedSection(null);
+  };
+
   const handleSelectRegion = (region: string | null) => {
     setSelectedRegion(region);
     setExpandedSection(null);
   };
 
+  // Strictly pulls a random recipe from the 'Main' course filter
   const handleRandomRecipe = async () => {
     Keyboard.dismiss();
     closeMenu();
@@ -851,18 +867,19 @@ export default function App() {
         filter_tags: selectedTags.length > 0 ? selectedTags : null,
         max_missing: 2,
         excluded_ids: excludedIds,
+        filter_course: 'Main',
       });
 
       if (error) {
         console.error('Random recipe error:', error);
-        Alert.alert('Random Recipe Error', error.message);
+        Alert.alert('Random Main Error', error.message);
         return;
       }
 
       if (!data || data.length === 0) {
         Alert.alert(
-          'No Close Matches',
-          'No unblocked recipes found with 2 or fewer missing ingredients. Try adding more pantry items or clearing a filter.'
+          'No Main Dish Matches',
+          'No unblocked Main dishes found with 2 or fewer missing ingredients. Try adding more pantry items or clearing a filter.'
         );
         return;
       }
@@ -922,6 +939,8 @@ export default function App() {
 
   const renderRecipeCard = ({ item }: { item: RecipeMatch }) => {
     const bookmarked = isFavorite(item.id);
+    const safeTags = Array.isArray(item.tags) ? item.tags : [];
+    const safeMissing = Array.isArray(item.missing_ingredients) ? item.missing_ingredients : [];
     const assignedDays = DAYS_OF_WEEK.filter((d) =>
       weeklyPlan[d].some((planned) => planned.id === item.id)
     );
@@ -933,7 +952,7 @@ export default function App() {
         onPress={() => openRecipeDetail(item)}
       >
         <View style={styles.cardHeader}>
-          <Text style={styles.cardTitle}>{item.title}</Text>
+          <Text style={styles.cardTitle}>{item.title || 'Untitled Recipe'}</Text>
           <View style={styles.cardActions}>
             <TouchableOpacity
               style={styles.iconBtn}
@@ -955,14 +974,17 @@ export default function App() {
         </View>
 
         <View style={styles.metaRow}>
-          <Text style={styles.regionBadge}>{item.region}</Text>
+          {!!item.course && (
+            <Text style={styles.courseBadge}>{item.course}</Text>
+          )}
+          <Text style={styles.regionBadge}>{item.region || 'General'}</Text>
           {assignedDays.length > 0 && (
             <Text style={styles.plannedBadge}>
               📅 {assignedDays.map((d) => d.slice(0, 3)).join(', ')}
             </Text>
           )}
           <Text style={styles.tagsText} numberOfLines={1}>
-            {item.tags.join(' • ')}
+            {safeTags.join(' • ')}
           </Text>
         </View>
 
@@ -972,7 +994,7 @@ export default function App() {
           </View>
         ) : (
           <Text style={styles.missingText}>
-            Missing {item.missing_count}: {item.missing_ingredients.slice(0, 4).join(', ')}
+            Missing {item.missing_count}: {safeMissing.slice(0, 4).join(', ')}
             {item.missing_count > 4 ? '...' : ''}
           </Text>
         )}
@@ -1052,7 +1074,54 @@ export default function App() {
               {/* Triple-Line Context Menu Dropdown */}
               {menuOpen && (
                 <View style={styles.contextMenu}>
-                  {/* 1. Taste Dropdown */}
+                  {/* 1. Course Dropdown (Main / Side / Sauce / Dessert) */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => toggleMenuSection('course')}
+                  >
+                    <Text style={styles.contextRowTitle} numberOfLines={1}>
+                      Course: {selectedCourse ? selectedCourse : 'All'}
+                    </Text>
+                    <Text style={styles.contextRowChevron}>
+                      {expandedSection === 'course' ? '▴' : '▾'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expandedSection === 'course' && (
+                    <View style={styles.subDropdown}>
+                      <TouchableOpacity
+                        style={[
+                          styles.subItem,
+                          selectedCourse === null && styles.subItemActive,
+                        ]}
+                        onPress={() => handleSelectCourse(null)}
+                      >
+                        <Text
+                          style={[
+                            styles.subItemText,
+                            selectedCourse === null && styles.subItemTextActive,
+                          ]}
+                        >
+                          {selectedCourse === null ? '✓  ' : '○  '}All Courses
+                        </Text>
+                      </TouchableOpacity>
+                      {COURSE_OPTIONS.map((course) => {
+                        const active = selectedCourse === course;
+                        return (
+                          <TouchableOpacity
+                            key={course}
+                            style={[styles.subItem, active && styles.subItemActive]}
+                            onPress={() => handleSelectCourse(course)}
+                          >
+                            <Text style={[styles.subItemText, active && styles.subItemTextActive]}>
+                              {active ? '✓  ' : '○  '}{course}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  {/* 2. Taste Dropdown */}
                   <TouchableOpacity
                     style={styles.contextRow}
                     onPress={() => toggleMenuSection('taste')}
@@ -1083,7 +1152,7 @@ export default function App() {
                     </View>
                   )}
 
-                  {/* 2. Region Dropdown */}
+                  {/* 3. Region Dropdown */}
                   <TouchableOpacity
                     style={styles.contextRow}
                     onPress={() => toggleMenuSection('region')}
@@ -1135,7 +1204,7 @@ export default function App() {
                     </ScrollView>
                   )}
 
-                  {/* 3. Favorites Dropdown */}
+                  {/* 4. Favorites Dropdown */}
                   <TouchableOpacity
                     style={styles.contextRow}
                     onPress={() => toggleMenuSection('favorites')}
@@ -1164,7 +1233,9 @@ export default function App() {
                                 <Text style={styles.subItemText} numberOfLines={1}>
                                   {fav.title}
                                 </Text>
-                                <Text style={styles.favoriteSubText}>{fav.region}</Text>
+                                <Text style={styles.favoriteSubText}>
+                                  {fav.course ? `${fav.course} • ` : ''}{fav.region}
+                                </Text>
                               </TouchableOpacity>
                               <TouchableOpacity
                                 onPress={() => toggleFavorite(fav)}
@@ -1179,7 +1250,7 @@ export default function App() {
                     </View>
                   )}
 
-                  {/* 4. 7-Day Meal Plan Quick View */}
+                  {/* 5. 7-Day Meal Plan Quick View */}
                   <TouchableOpacity
                     style={styles.contextRow}
                     onPress={() => toggleMenuSection('calendar')}
@@ -1231,7 +1302,7 @@ export default function App() {
                     </View>
                   )}
 
-                  {/* 5. Add Recipe Manually (Saves to Supabase) */}
+                  {/* 6. Add Recipe Manually (Saves to Supabase) */}
                   <TouchableOpacity
                     style={styles.contextRow}
                     onPress={() => {
@@ -1243,7 +1314,7 @@ export default function App() {
                     <Text style={styles.contextRowChevron}>→</Text>
                   </TouchableOpacity>
 
-                  {/* 6. Tip / Donate Jar Dropdown */}
+                  {/* 7. Tip / Donate Jar Dropdown */}
                   <TouchableOpacity
                     style={styles.contextRow}
                     onPress={() => toggleMenuSection('donate')}
@@ -1284,7 +1355,7 @@ export default function App() {
                     </View>
                   )}
 
-                  {/* 7. Random Action + Apply Row */}
+                  {/* 8. Random Main + Apply Row */}
                   <View style={styles.contextFooter}>
                     <TouchableOpacity
                       style={styles.randomMenuBtn}
@@ -1294,7 +1365,7 @@ export default function App() {
                       {randomLoading ? (
                         <ActivityIndicator size="small" color="#fff" />
                       ) : (
-                        <Text style={styles.randomMenuBtnText}>Random</Text>
+                        <Text style={styles.randomMenuBtnText}>Random Main</Text>
                       )}
                     </TouchableOpacity>
 
@@ -1312,7 +1383,7 @@ export default function App() {
               {activeFilterCount > 0 && !menuOpen && (
                 <View style={styles.activeFiltersStrip}>
                   <Text style={styles.activeFiltersText} numberOfLines={1}>
-                    Active: {[selectedRegion, ...selectedTags].filter(Boolean).join(' • ')}
+                    Active: {[selectedCourse, selectedRegion, ...selectedTags].filter(Boolean).join(' • ')}
                   </Text>
                   <TouchableOpacity onPress={clearAllFilters}>
                     <Text style={styles.clearFiltersLink}>Clear</Text>
@@ -1330,10 +1401,18 @@ export default function App() {
                 <ActivityIndicator size="large" color="#2e7d32" style={{ marginTop: 32 }} />
               ) : (
                 <FlatList
+                  style={{ flex: 1 }}
                   data={recipes}
-                  keyExtractor={(item) => item.id}
+                  keyExtractor={(item, index) => item.id || String(index)}
                   contentContainerStyle={{ paddingBottom: 24 }}
                   showsVerticalScrollIndicator={false}
+                  ListHeaderComponent={
+                    recipes.length > 0 ? (
+                      <Text style={styles.resultsCountText}>
+                        Showing {recipes.length} matching {recipes.length === 1 ? 'recipe' : 'recipes'}
+                      </Text>
+                    ) : null
+                  }
                   ListEmptyComponent={
                     hasSearched ? (
                       <View style={styles.emptyStateBox}>
@@ -1348,7 +1427,7 @@ export default function App() {
                     ) : (
                       <View style={styles.emptyStateBox}>
                         <Text style={styles.emptyText}>
-                          Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter, check your meal plan, or add a recipe.
+                          Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter by Main/Side/Sauce, pick Random Main, or add a recipe.
                         </Text>
                       </View>
                     )
@@ -1609,7 +1688,8 @@ export default function App() {
                                 {recipe.title}
                               </Text>
                               <Text style={styles.favoriteSubText}>
-                                {recipe.region} • {recipe.tags.join(', ')}
+                                {recipe.course ? `${recipe.course} • ` : ''}
+                                {recipe.region} • {(recipe.tags || []).join(', ')}
                               </Text>
                             </TouchableOpacity>
 
@@ -1675,6 +1755,24 @@ export default function App() {
                     onChangeText={setNewTitle}
                   />
 
+                  <Text style={[styles.panelLabel, { marginTop: 12 }]}>Course / Dish Type</Text>
+                  <View style={styles.tagChipsWrap}>
+                    {COURSE_OPTIONS.map((course) => {
+                      const active = newCourse === course;
+                      return (
+                        <TouchableOpacity
+                          key={course}
+                          style={[styles.tagChip, active && styles.tagChipActive]}
+                          onPress={() => setNewCourse(course)}
+                        >
+                          <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>
+                            {course}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
                   <Text style={[styles.panelLabel, { marginTop: 12 }]}>Region / Cuisine</Text>
                   <TextInput
                     style={styles.input}
@@ -1714,7 +1812,7 @@ export default function App() {
                     value={newIngredientsText}
                     onChangeText={setNewIngredientsText}
                     onFocus={() =>
-                      setTimeout(() => addScrollRef.current?.scrollTo({ y: 180, animated: true }), 150)
+                      setTimeout(() => addScrollRef.current?.scrollTo({ y: 220, animated: true }), 150)
                     }
                   />
 
@@ -1797,13 +1895,18 @@ export default function App() {
         animationType="slide"
         onRequestClose={closeRecipeDetail}
       >
-        <SafeAreaView style={styles.modalContainer}>
+        <View style={styles.modalContainer}>
           <View style={styles.modalTopBar}>
             <TouchableOpacity onPress={closeRecipeDetail} style={styles.closeButton}>
               <Text style={styles.closeButtonText}>← Back</Text>
             </TouchableOpacity>
             {selectedMatch && (
               <View style={styles.modalTopRight}>
+                {!!(recipeDetail?.course || selectedMatch.course) && (
+                  <Text style={styles.courseBadge}>
+                    {recipeDetail?.course || selectedMatch.course}
+                  </Text>
+                )}
                 <Text style={styles.regionBadge}>{selectedMatch.region}</Text>
                 <TouchableOpacity
                   style={styles.iconBtn}
@@ -1828,8 +1931,14 @@ export default function App() {
             )}
           </View>
 
-          {detailLoading || !recipeDetail ? (
+          {detailLoading ? (
             <ActivityIndicator size="large" color="#2e7d32" style={{ marginTop: 40 }} />
+          ) : !recipeDetail ? (
+            <View style={styles.emptyStateBox}>
+              <Text style={styles.emptyText}>
+                Could not load recipe details. Tap Back and try again.
+              </Text>
+            </View>
           ) : (
             <ScrollView contentContainerStyle={styles.modalScroll}>
               {recipeDetail.image_url && (
@@ -1840,7 +1949,7 @@ export default function App() {
               )}
 
               <Text style={styles.modalTitle}>{recipeDetail.title}</Text>
-              <Text style={styles.modalTags}>{recipeDetail.tags.join(' • ')}</Text>
+              <Text style={styles.modalTags}>{(recipeDetail.tags || []).join(' • ')}</Text>
 
               {/* Assign / Remove from 7-Day Meal Plan */}
               {selectedMatch && (
@@ -1893,7 +2002,7 @@ export default function App() {
 
               <Text style={styles.sectionTitle}>Ingredients</Text>
               <View style={styles.ingredientList}>
-                {recipeDetail.display_ingredients.map((ing, index) => {
+                {(recipeDetail.display_ingredients || []).map((ing, index) => {
                   const missing = isIngredientMissing(ing);
                   return (
                     <View
@@ -1920,7 +2029,7 @@ export default function App() {
               </View>
 
               <Text style={styles.sectionTitle}>Instructions</Text>
-              {recipeDetail.instructions.map((step, index) => (
+              {(recipeDetail.instructions || []).map((step, index) => (
                 <View key={index} style={styles.stepRow}>
                   <Text style={styles.stepNumber}>{index + 1}.</Text>
                   <Text style={styles.stepText}>{step}</Text>
@@ -1928,7 +2037,7 @@ export default function App() {
               ))}
             </ScrollView>
           )}
-        </SafeAreaView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -2168,6 +2277,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   searchButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  resultsCountText: { fontSize: 12, fontWeight: '600', color: '#555', marginBottom: 8 },
 
   // Pantry, Calendar & Add Recipe Cards
   editorScroll: { flex: 1 },
@@ -2415,6 +2525,16 @@ const styles = StyleSheet.create({
   bookmarkIconActive: { color: '#e6a800' },
   blockIcon: { fontSize: 20, color: '#b02a37' },
   metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6, marginBottom: 8 },
+  courseBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1b4332',
+    backgroundColor: '#e8f5e9',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    marginRight: 6,
+  },
   regionBadge: {
     fontSize: 12,
     color: '#555',
@@ -2472,7 +2592,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#eee',
   },
-  modalTopRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  modalTopRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   closeButton: { paddingVertical: 4, paddingRight: 12 },
   closeButtonText: { fontSize: 16, fontWeight: '600', color: '#2e7d32' },
   modalScroll: { padding: 16, paddingBottom: 48 },
