@@ -17,7 +17,10 @@ import {
   Alert,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SplashScreen from 'expo-splash-screen';
 import { supabase } from './supabase';
+
+SplashScreen.preventAutoHideAsync();
 
 type PantryItem = {
   name: string;
@@ -55,7 +58,13 @@ type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'S
 type WeeklyPlan = Record<DayOfWeek, RecipeMatch[]>;
 
 type ActiveScreen = 'recipes' | 'pantry' | 'calendar' | 'add';
-type MenuSection = 'taste' | 'region' | 'favorites' | 'calendar' | null;
+type MenuSection = 'taste' | 'region' | 'favorites' | 'calendar' | 'donate' | null;
+
+const TIP_TIERS = [
+  { sku: 'pantry_pal_tip_2', label: '☕ Coffee', fallbackPrice: '$1.99' },
+  { sku: 'pantry_pal_tip_5', label: '🥗 Lunch', fallbackPrice: '$4.99' },
+  { sku: 'pantry_pal_tip_10', label: '🍗 Chef Feast', fallbackPrice: '$9.99' },
+];
 
 const PANTRY_STORAGE_KEY = '@recipe_pantry_items';
 const FAVORITES_STORAGE_KEY = '@recipe_favorites';
@@ -272,6 +281,11 @@ export default function App() {
   const [newInstructionsText, setNewInstructionsText] = useState('');
   const [submittingRecipe, setSubmittingRecipe] = useState(false);
 
+  // Google Play Billing Tip Jar State
+  const [tipPrices, setTipPrices] = useState<Record<string, string>>({});
+  const [iapAvailable, setIapAvailable] = useState(false);
+  const [purchasingSku, setPurchasingSku] = useState<string | null>(null);
+
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [recipes, setRecipes] = useState<RecipeMatch[]>([]);
   const [loading, setLoading] = useState(false);
@@ -384,6 +398,68 @@ export default function App() {
     loadInitialData();
   }, []);
 
+  // Hide splash screen once saved pantry & calendar data finish loading
+  useEffect(() => {
+    if (storageLoaded) {
+      SplashScreen.hideAsync();
+    }
+  }, [storageLoaded]);
+
+  // Initialize Google Play Billing for the Tip Jar (safe fallback in Expo Go)
+  useEffect(() => {
+    let purchaseUpdateSub: { remove: () => void } | null = null;
+    let purchaseErrorSub: { remove: () => void } | null = null;
+    let iapModule: any = null;
+
+    const setupBilling = async () => {
+      try {
+        iapModule = require('react-native-iap');
+        await iapModule.initConnection();
+        setIapAvailable(true);
+
+        const skus = TIP_TIERS.map((t) => t.sku);
+        const products = await iapModule.getProducts({ skus });
+        const priceMap: Record<string, string> = {};
+        for (const prod of products || []) {
+          if (prod.productId && prod.localizedPrice) {
+            priceMap[prod.productId] = prod.localizedPrice;
+          }
+        }
+        setTipPrices(priceMap);
+
+        purchaseUpdateSub = iapModule.purchaseUpdatedListener(async (purchase: any) => {
+          if (purchase?.transactionReceipt || purchase?.purchaseToken) {
+            await iapModule.finishTransaction({ purchase, isConsumable: true });
+            setPurchasingSku(null);
+            Alert.alert('Thank You!', 'Your tip helps keep Pantry Pal growing.');
+          }
+        });
+
+        purchaseErrorSub = iapModule.purchaseErrorListener((err: any) => {
+          setPurchasingSku(null);
+          if (err?.code !== 'E_USER_CANCELLED') {
+            Alert.alert('Purchase Incomplete', err?.message || 'Unable to complete tip.');
+          }
+        });
+      } catch {
+        // Expected inside Expo Go where native Play Billing is not bundled
+        setIapAvailable(false);
+      }
+    };
+
+    setupBilling();
+
+    return () => {
+      purchaseUpdateSub?.remove();
+      purchaseErrorSub?.remove();
+      try {
+        iapModule?.endConnection?.();
+      } catch {
+        // Ignore cleanup errors in Expo Go
+      }
+    };
+  }, []);
+
   // Persist pantry
   useEffect(() => {
     if (!storageLoaded) return;
@@ -447,6 +523,27 @@ export default function App() {
 
   const toggleMenuSection = (section: MenuSection) => {
     setExpandedSection((prev) => (prev === section ? null : section));
+  };
+
+  const handleSendTip = async (sku: string) => {
+    if (!iapAvailable) {
+      Alert.alert(
+        'Google Play Preview',
+        'In-app tips use Google Play Billing and will activate once installed from your EAS build or Google Play.'
+      );
+      return;
+    }
+
+    try {
+      setPurchasingSku(sku);
+      const iapModule = require('react-native-iap');
+      await iapModule.requestPurchase({ skus: [sku] });
+    } catch (err: any) {
+      setPurchasingSku(null);
+      if (err?.code !== 'E_USER_CANCELLED') {
+        Alert.alert('Could Not Start Tip', err?.message || 'Please try again.');
+      }
+    }
   };
 
   const addIngredient = (rawName: string, lbs?: string, oz?: string) => {
@@ -1054,7 +1151,48 @@ export default function App() {
                   <Text style={styles.contextRowChevron}>→</Text>
                 </TouchableOpacity>
 
-                {/* 6. Random Action + Apply Row */}
+                {/* 6. Tip / Donate Jar Dropdown */}
+                <TouchableOpacity
+                  style={styles.contextRow}
+                  onPress={() => toggleMenuSection('donate')}
+                >
+                  <Text style={styles.contextRowTitle}>☕ Tip / Donate Jar</Text>
+                  <Text style={styles.contextRowChevron}>
+                    {expandedSection === 'donate' ? '▴' : '▾'}
+                  </Text>
+                </TouchableOpacity>
+                {expandedSection === 'donate' && (
+                  <View style={styles.tipDropdownBox}>
+                    <Text style={styles.tipBlurb}>
+                      Enjoying Pantry Pal? Leave a tip to support new features and recipes:
+                    </Text>
+                    <View style={styles.tipButtonsRow}>
+                      {TIP_TIERS.map((tier) => {
+                        const displayPrice = tipPrices[tier.sku] || tier.fallbackPrice;
+                        const isBusy = purchasingSku === tier.sku;
+                        return (
+                          <TouchableOpacity
+                            key={tier.sku}
+                            style={styles.tipTierBtn}
+                            disabled={purchasingSku !== null}
+                            onPress={() => handleSendTip(tier.sku)}
+                          >
+                            {isBusy ? (
+                              <ActivityIndicator size="small" color="#1b4332" />
+                            ) : (
+                              <>
+                                <Text style={styles.tipTierLabel}>{tier.label}</Text>
+                                <Text style={styles.tipTierPrice}>{displayPrice}</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                {/* 7. Random Action + Apply Row */}
                 <View style={styles.contextFooter}>
                   <TouchableOpacity
                     style={styles.randomMenuBtn}
@@ -1834,6 +1972,45 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 4,
+  },
+  tipDropdownBox: {
+    backgroundColor: '#f8f9fa',
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e6e8eb',
+  },
+  tipBlurb: {
+    fontSize: 13,
+    color: '#444',
+    marginBottom: 10,
+    lineHeight: 18,
+  },
+  tipButtonsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  tipTierBtn: {
+    flex: 1,
+    backgroundColor: '#e8f5e9',
+    borderWidth: 1,
+    borderColor: '#2e7d32',
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 54,
+  },
+  tipTierLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1b4332',
+    marginBottom: 2,
+  },
+  tipTierPrice: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#2e7d32',
   },
   contextFooter: {
     flexDirection: 'row',
