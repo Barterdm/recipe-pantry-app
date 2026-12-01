@@ -28,6 +28,12 @@
           "backgroundColor": "#4e3624"
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c18ee092-bc7d-443a-b2ca-95613689d7b6"
+      }
+    },
+    "owner": "dennegon_pantry"
   }
 }
