@@ -8,7 +8,6 @@ import {
   FlatList,
   ScrollView,
   ActivityIndicator,
-  SafeAreaView,
   Platform,
   StatusBar,
   Modal,
@@ -17,8 +16,10 @@ import {
   KeyboardAvoidingView,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SplashScreen from 'expo-splash-screen';
+import Constants from 'expo-constants';
 import { supabase } from './supabase';
 
 SplashScreen.preventAutoHideAsync();
@@ -418,8 +419,15 @@ export default function App() {
     }
   }, [storageLoaded, minSplashElapsed]);
 
-  // Initialize Google Play Billing for the Tip Jar (safe fallback in Expo Go)
+  // Initialize Google Play Billing for the Tip Jar (skipped cleanly inside Expo Go)
   useEffect(() => {
+    const isExpoGo =
+      Constants.appOwnership === 'expo' || Constants.executionEnvironment === 'storeClient';
+    if (isExpoGo) {
+      setIapAvailable(false);
+      return;
+    }
+
     let purchaseUpdateSub: { remove: () => void } | null = null;
     let purchaseErrorSub: { remove: () => void } | null = null;
     let iapModule: any = null;
@@ -455,7 +463,6 @@ export default function App() {
           }
         });
       } catch {
-        // Expected inside Expo Go where native Play Billing is not bundled
         setIapAvailable(false);
       }
     };
@@ -468,7 +475,7 @@ export default function App() {
       try {
         iapModule?.endConnection?.();
       } catch {
-        // Ignore cleanup errors in Expo Go
+        // Ignore cleanup errors
       }
     };
   }, []);
@@ -603,7 +610,7 @@ export default function App() {
     );
   };
 
-  // Validate and save recipe directly to Supabase
+  // Validate and save recipe directly to Supabase with timeout protection
   const handleSaveRecipeToSupabase = async () => {
     const title = newTitle.trim();
     const region = newRegion.trim() || 'Homemade';
@@ -627,32 +634,56 @@ export default function App() {
     );
 
     setSubmittingRecipe(true);
-    const { error } = await supabase.rpc('submit_community_recipe', {
-      p_title: title,
-      p_region: region,
-      p_tags: newTags.length > 0 ? newTags : ['Savory'],
-      p_display_ingredients: displayIngredients,
-      p_normalized_ingredients: normalizedIngredients,
-      p_instructions: instructions,
-    });
-    setSubmittingRecipe(false);
+    try {
+      const rpcPromise = supabase.rpc('submit_community_recipe', {
+        p_title: title,
+        p_region: region,
+        p_tags: newTags.length > 0 ? newTags : ['Savory'],
+        p_display_ingredients: displayIngredients,
+        p_normalized_ingredients: normalizedIngredients,
+        p_instructions: instructions,
+      });
 
-    if (error) {
-      Alert.alert('Could Not Save Recipe', error.message);
-      return;
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Request timed out after 12 seconds. Check your internet connection or Supabase project status.'
+              )
+            ),
+          12000
+        )
+      );
+
+      const { error } = await Promise.race([rpcPromise, timeoutPromise]);
+
+      if (error) {
+        console.error('submit_community_recipe RPC error:', error);
+        Alert.alert('Could Not Save Recipe', error.message);
+        return;
+      }
+
+      setNewTitle('');
+      setNewRegion('');
+      setNewTags(['Savory']);
+      setNewIngredientsText('');
+      setNewInstructionsText('');
+      Keyboard.dismiss();
+
+      await fetchRegions();
+      Alert.alert(
+        'Saved to Database',
+        `"${title}" passed validation and is now live in the recipe database.`
+      );
+      setActiveScreen('recipes');
+      searchRecipes();
+    } catch (err: any) {
+      console.error('handleSaveRecipeToSupabase exception:', err);
+      Alert.alert('Save Failed', err?.message || 'Network error while contacting Supabase.');
+    } finally {
+      setSubmittingRecipe(false);
     }
-
-    setNewTitle('');
-    setNewRegion('');
-    setNewTags(['Savory']);
-    setNewIngredientsText('');
-    setNewInstructionsText('');
-    Keyboard.dismiss();
-
-    await fetchRegions();
-    Alert.alert('Saved to Database', `"${title}" passed validation and is now live in the recipe database.`);
-    setActiveScreen('recipes');
-    searchRecipes();
   };
 
   // 7-Day Calendar Assignment & Removal
@@ -766,27 +797,38 @@ export default function App() {
     setLoading(true);
     setHasSearched(true);
 
-    const regionToUse = overrideRegion !== undefined ? overrideRegion : selectedRegion;
-    const excludedIds = blockedRecipes.map((b) => b.id);
-    const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
+    try {
+      const regionToUse = overrideRegion !== undefined ? overrideRegion : selectedRegion;
+      const excludedIds = blockedRecipes.map((b) => b.id);
+      const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
 
-    const { data, error } = await supabase.rpc('match_recipes', {
-      user_pantry: effectivePantry,
-      filter_region: regionToUse,
-      filter_tags: selectedTags.length > 0 ? selectedTags : null,
-      excluded_ids: excludedIds,
-    });
+      const { data, error } = await supabase.rpc('match_recipes', {
+        user_pantry: effectivePantry,
+        filter_region: regionToUse,
+        filter_tags: selectedTags.length > 0 ? selectedTags : null,
+        excluded_ids: excludedIds,
+      });
 
-    if (error) {
-      console.error('Supabase RPC Error:', error.message);
+      if (error) {
+        console.error('Supabase RPC Error:', error);
+        Alert.alert(
+          'Search Error',
+          `${error.message}${error.hint ? `\n\nHint: ${error.hint}` : ''}`
+        );
+        setRecipes([]);
+      } else {
+        const cleaned = (data || [])
+          .map(stripStaplesFromMatch)
+          .sort((a: RecipeMatch, b: RecipeMatch) => a.missing_count - b.missing_count);
+        setRecipes(cleaned);
+      }
+    } catch (err: any) {
+      console.error('searchRecipes exception:', err);
+      Alert.alert('Network Error', err?.message || 'Unable to reach Supabase.');
       setRecipes([]);
-    } else {
-      const cleaned = (data || [])
-        .map(stripStaplesFromMatch)
-        .sort((a: RecipeMatch, b: RecipeMatch) => a.missing_count - b.missing_count);
-      setRecipes(cleaned);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const handleSelectRegion = (region: string | null) => {
@@ -799,34 +841,39 @@ export default function App() {
     closeMenu();
     setRandomLoading(true);
 
-    const excludedIds = blockedRecipes.map((b) => b.id);
-    const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
+    try {
+      const excludedIds = blockedRecipes.map((b) => b.id);
+      const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
 
-    const { data, error } = await supabase.rpc('get_random_recipe', {
-      user_pantry: effectivePantry,
-      filter_region: selectedRegion,
-      filter_tags: selectedTags.length > 0 ? selectedTags : null,
-      max_missing: 2,
-      excluded_ids: excludedIds,
-    });
+      const { data, error } = await supabase.rpc('get_random_recipe', {
+        user_pantry: effectivePantry,
+        filter_region: selectedRegion,
+        filter_tags: selectedTags.length > 0 ? selectedTags : null,
+        max_missing: 2,
+        excluded_ids: excludedIds,
+      });
 
-    setRandomLoading(false);
+      if (error) {
+        console.error('Random recipe error:', error);
+        Alert.alert('Random Recipe Error', error.message);
+        return;
+      }
 
-    if (error) {
-      console.error('Random recipe error:', error.message);
-      Alert.alert('Error', 'Could not fetch a random recipe. Please try again.');
-      return;
+      if (!data || data.length === 0) {
+        Alert.alert(
+          'No Close Matches',
+          'No unblocked recipes found with 2 or fewer missing ingredients. Try adding more pantry items or clearing a filter.'
+        );
+        return;
+      }
+
+      openRecipeDetail(stripStaplesFromMatch(data[0]));
+    } catch (err: any) {
+      console.error('handleRandomRecipe exception:', err);
+      Alert.alert('Network Error', err?.message || 'Unable to reach Supabase.');
+    } finally {
+      setRandomLoading(false);
     }
-
-    if (!data || data.length === 0) {
-      Alert.alert(
-        'No Close Matches',
-        'No unblocked recipes found with 2 or fewer missing ingredients. Try adding more pantry items or clearing a filter.'
-      );
-      return;
-    }
-
-    openRecipeDetail(stripStaplesFromMatch(data[0]));
   };
 
   const openRecipeDetail = async (match: RecipeMatch) => {
@@ -836,18 +883,25 @@ export default function App() {
     setModalVisible(true);
     setDetailLoading(true);
 
-    const { data, error } = await supabase
-      .from('recipes')
-      .select('*')
-      .eq('id', match.id)
-      .single();
+    try {
+      const { data, error } = await supabase
+        .from('recipes')
+        .select('*')
+        .eq('id', match.id)
+        .single();
 
-    if (error) {
-      console.error('Error fetching recipe details:', error.message);
-    } else {
-      setRecipeDetail(data);
+      if (error) {
+        console.error('Error fetching recipe details:', error);
+        Alert.alert('Could Not Load Recipe', error.message);
+      } else {
+        setRecipeDetail(data);
+      }
+    } catch (err: any) {
+      console.error('openRecipeDetail exception:', err);
+      Alert.alert('Network Error', err?.message || 'Unable to load recipe details.');
+    } finally {
+      setDetailLoading(false);
     }
-    setDetailLoading(false);
   };
 
   const closeRecipeDetail = () => {

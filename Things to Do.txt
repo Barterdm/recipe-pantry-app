@@ -8,3 +8,4 @@ Publish to IOS and Play store, charge or only take donations??
 export SUPABASE_URL=https://rcdjkkipsakvlhadqsmw.supabase.co
 export SUPABASE_SERVICE_KEY=sb_secret_RGo6QO-eMNnP25higJMhyg_FUEGKpqu
 python3 import_based_cooking.py
+npx expo --tunnel ngrok
