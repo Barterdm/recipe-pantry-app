@@ -266,6 +266,8 @@ export default function App() {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [pantry, setPantry] = useState<PantryItem[]>(DEFAULT_PANTRY);
   const [storageLoaded, setStorageLoaded] = useState(false);
+  const [showSplashOverlay, setShowSplashOverlay] = useState(true);
+  const [minSplashElapsed, setMinSplashElapsed] = useState(false);
 
   const [regions, setRegions] = useState<string[]>([]);
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
@@ -398,12 +400,18 @@ export default function App() {
     loadInitialData();
   }, []);
 
-  // Hide splash screen once saved pantry & calendar data finish loading
   useEffect(() => {
-    if (storageLoaded) {
-      SplashScreen.hideAsync();
+    const timer = setTimeout(() => setMinSplashElapsed(true), 1500);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Dismiss the full-screen pantry splash once saved data loads and 1.5s has elapsed
+  useEffect(() => {
+    if (storageLoaded && minSplashElapsed) {
+      SplashScreen.hideAsync().catch(() => {});
+      setShowSplashOverlay(false);
     }
-  }, [storageLoaded]);
+  }, [storageLoaded, minSplashElapsed]);
 
   // Initialize Google Play Billing for the Tip Jar (safe fallback in Expo Go)
   useEffect(() => {
@@ -846,7 +854,11 @@ export default function App() {
   const isIngredientMissing = (displayIngredient: string): boolean => {
     if (isAlwaysStocked(displayIngredient)) return false;
     const lower = displayIngredient.toLowerCase();
-    return !pantryNames.some((item) => lower.includes(item.toLowerCase()));
+    return !pantryNames.some((item) => {
+      const escaped = item.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!escaped) return false;
+      return new RegExp(`\\b${escaped}\\b`).test(lower);
+    });
   };
 
   const renderRecipeCard = ({ item }: { item: RecipeMatch }) => {
@@ -908,6 +920,22 @@ export default function App() {
       </TouchableOpacity>
     );
   };
+
+  if (showSplashOverlay) {
+    return (
+      <View style={styles.fullSplashContainer}>
+        <StatusBar barStyle="light-content" backgroundColor="#4e3624" />
+        <Image
+          source={require('./assets/splash.png')}
+          style={styles.fullSplashImage}
+          resizeMode="contain"
+          onLoadEnd={() => {
+            SplashScreen.hideAsync().catch(() => {});
+          }}
+        />
+      </View>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container}>
@@ -1834,6 +1862,16 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  fullSplashContainer: {
+    flex: 1,
+    backgroundColor: '#4e3624',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fullSplashImage: {
+    width: '100%',
+    height: '100%',
+  },
   container: {
     flex: 1,
     backgroundColor: '#f4f6f8',
