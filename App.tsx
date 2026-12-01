@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -14,6 +14,7 @@ import {
   Modal,
   Image,
   Keyboard,
+  KeyboardAvoidingView,
   Alert,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -247,7 +248,10 @@ const validateRecipeSubmission = (
     return 'Instructions must specify a cooking temperature or heat level (e.g., "375°F", "180°C", or "medium heat").';
   }
 
-  const hasTime = /(\d+\s*(sec|second|min|minute|hr|hour)s?\b)/i.test(combinedSteps);
+  const hasTime =
+    /(\d+[\s-]*(sec|second|min|minute|hr|hour)s?\b|\b(half\s+(an\s+)?hour|one\s+hour|two\s+hours|three\s+hours|ten\s+minutes|fifteen\s+minutes|twenty\s+minutes|thirty\s+minutes|forty-five\s+minutes)\b|\b\d+:\d{2}\b)/i.test(
+      combinedSteps
+    );
   if (!hasTime) {
     return 'Instructions must specify a cooking time (e.g., "15 minutes" or "1 hour").';
   }
@@ -282,6 +286,7 @@ export default function App() {
   const [newIngredientsText, setNewIngredientsText] = useState('');
   const [newInstructionsText, setNewInstructionsText] = useState('');
   const [submittingRecipe, setSubmittingRecipe] = useState(false);
+  const addScrollRef = useRef<ScrollView>(null);
 
   // Google Play Billing Tip Jar State
   const [tipPrices, setTipPrices] = useState<Record<string, string>>({});
@@ -939,784 +944,798 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.content}>
-        {activeScreen === 'recipes' && (
-          /* ================= RECIPES SCREEN ================= */
-          <>
-            <View style={styles.topHeaderRow}>
-              <View style={styles.headerLeft}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'android' ? 24 : 0}
+      >
+        <View style={styles.content}>
+          {activeScreen === 'recipes' && (
+            /* ================= RECIPES SCREEN ================= */
+            <>
+              <View style={styles.topHeaderRow}>
+                <View style={styles.headerLeft}>
+                  <TouchableOpacity
+                    style={[
+                      styles.hamburgerBtn,
+                      (menuOpen || activeFilterCount > 0) && styles.hamburgerBtnActive,
+                    ]}
+                    onPress={() => {
+                      setMenuOpen((prev) => !prev);
+                      setExpandedSection(null);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.hamburgerIcon,
+                        (menuOpen || activeFilterCount > 0) && styles.hamburgerIconActive,
+                      ]}
+                    >
+                      ☰
+                    </Text>
+                    {activeFilterCount > 0 && (
+                      <View style={styles.filterBadge}>
+                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                  <Text style={styles.header}>Recipes</Text>
+                </View>
+
                 <TouchableOpacity
-                  style={[
-                    styles.hamburgerBtn,
-                    (menuOpen || activeFilterCount > 0) && styles.hamburgerBtnActive,
-                  ]}
+                  style={styles.pantryPillBtn}
                   onPress={() => {
-                    setMenuOpen((prev) => !prev);
-                    setExpandedSection(null);
+                    closeMenu();
+                    setActiveScreen('pantry');
                   }}
                 >
-                  <Text
-                    style={[
-                      styles.hamburgerIcon,
-                      (menuOpen || activeFilterCount > 0) && styles.hamburgerIconActive,
-                    ]}
-                  >
-                    ☰
+                  <Text style={styles.pantryPillText}>
+                    Pantry: {pantry.length} →
                   </Text>
-                  {activeFilterCount > 0 && (
-                    <View style={styles.filterBadge}>
-                      <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
-                    </View>
-                  )}
                 </TouchableOpacity>
-                <Text style={styles.header}>Recipes</Text>
               </View>
 
+              {/* Triple-Line Context Menu Dropdown */}
+              {menuOpen && (
+                <View style={styles.contextMenu}>
+                  {/* 1. Taste Dropdown */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => toggleMenuSection('taste')}
+                  >
+                    <Text style={styles.contextRowTitle}>
+                      Taste {selectedTags.length > 0 ? `(${selectedTags.length})` : ''}
+                    </Text>
+                    <Text style={styles.contextRowChevron}>
+                      {expandedSection === 'taste' ? '▴' : '▾'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expandedSection === 'taste' && (
+                    <View style={styles.subDropdown}>
+                      {TASTE_OPTIONS.map((tag) => {
+                        const active = selectedTags.includes(tag);
+                        return (
+                          <TouchableOpacity
+                            key={tag}
+                            style={[styles.subItem, active && styles.subItemActive]}
+                            onPress={() => toggleTag(tag)}
+                          >
+                            <Text style={[styles.subItemText, active && styles.subItemTextActive]}>
+                              {active ? '✓  ' : '○  '}{tag}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  {/* 2. Region Dropdown */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => toggleMenuSection('region')}
+                  >
+                    <Text style={styles.contextRowTitle} numberOfLines={1}>
+                      Region: {selectedRegion ? selectedRegion : 'All'}
+                    </Text>
+                    <Text style={styles.contextRowChevron}>
+                      {expandedSection === 'region' ? '▴' : '▾'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expandedSection === 'region' && (
+                    <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
+                      <TouchableOpacity
+                        style={[
+                          styles.subItem,
+                          selectedRegion === null && styles.subItemActive,
+                        ]}
+                        onPress={() => handleSelectRegion(null)}
+                      >
+                        <Text
+                          style={[
+                            styles.subItemText,
+                            selectedRegion === null && styles.subItemTextActive,
+                          ]}
+                        >
+                          All Regions
+                        </Text>
+                      </TouchableOpacity>
+                      {regions.map((region) => (
+                        <TouchableOpacity
+                          key={region}
+                          style={[
+                            styles.subItem,
+                            selectedRegion === region && styles.subItemActive,
+                          ]}
+                          onPress={() => handleSelectRegion(region)}
+                        >
+                          <Text
+                            style={[
+                              styles.subItemText,
+                              selectedRegion === region && styles.subItemTextActive,
+                            ]}
+                          >
+                            {region}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  )}
+
+                  {/* 3. Favorites Dropdown */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => toggleMenuSection('favorites')}
+                  >
+                    <Text style={styles.contextRowTitle}>
+                      Favorites ({favorites.length})
+                    </Text>
+                    <Text style={styles.contextRowChevron}>
+                      {expandedSection === 'favorites' ? '▴' : '▾'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expandedSection === 'favorites' && (
+                    <View style={styles.subDropdown}>
+                      {favorites.length === 0 ? (
+                        <Text style={styles.dropdownEmpty}>
+                          No favorites yet. Tap ☆ on any recipe to save it.
+                        </Text>
+                      ) : (
+                        <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
+                          {favorites.map((fav) => (
+                            <View key={fav.id} style={styles.favoriteDropdownRow}>
+                              <TouchableOpacity
+                                style={{ flex: 1 }}
+                                onPress={() => openRecipeDetail(fav)}
+                              >
+                                <Text style={styles.subItemText} numberOfLines={1}>
+                                  {fav.title}
+                                </Text>
+                                <Text style={styles.favoriteSubText}>{fav.region}</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => toggleFavorite(fav)}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              >
+                                <Text style={styles.removeFavText}>✕</Text>
+                              </TouchableOpacity>
+                            </View>
+                          ))}
+                        </ScrollView>
+                      )}
+                    </View>
+                  )}
+
+                  {/* 4. 7-Day Meal Plan Quick View */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => toggleMenuSection('calendar')}
+                  >
+                    <Text style={styles.contextRowTitle}>
+                      7-Day Meal Plan ({totalPlannedMeals})
+                    </Text>
+                    <Text style={styles.contextRowChevron}>
+                      {expandedSection === 'calendar' ? '▴' : '▾'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expandedSection === 'calendar' && (
+                    <View style={styles.subDropdown}>
+                      {totalPlannedMeals === 0 ? (
+                        <Text style={styles.dropdownEmpty}>
+                          No meals assigned yet. Tap any recipe and pick a day (Mon–Sun).
+                        </Text>
+                      ) : (
+                        <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
+                          {DAYS_OF_WEEK.map((day) => {
+                            const meals = weeklyPlan[day];
+                            if (meals.length === 0) return null;
+                            return (
+                              <View key={day} style={styles.contextDayGroup}>
+                                <Text style={styles.contextDayLabel}>{day}</Text>
+                                {meals.map((meal) => (
+                                  <View key={`${day}-${meal.id}`} style={styles.contextDayMealRow}>
+                                    <TouchableOpacity
+                                      style={{ flex: 1 }}
+                                      onPress={() => openRecipeDetail(meal)}
+                                    >
+                                      <Text style={styles.subItemText} numberOfLines={1}>
+                                        • {meal.title}
+                                      </Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                      onPress={() => removeRecipeFromDay(day, meal.id)}
+                                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                    >
+                                      <Text style={styles.removeFavText}>✕</Text>
+                                    </TouchableOpacity>
+                                  </View>
+                                ))}
+                              </View>
+                            );
+                          })}
+                        </ScrollView>
+                      )}
+                    </View>
+                  )}
+
+                  {/* 5. Add Recipe Manually (Saves to Supabase) */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => {
+                      closeMenu();
+                      setActiveScreen('add');
+                    }}
+                  >
+                    <Text style={styles.addRecipeMenuTitle}>+ Add Recipe to Database</Text>
+                    <Text style={styles.contextRowChevron}>→</Text>
+                  </TouchableOpacity>
+
+                  {/* 6. Tip / Donate Jar Dropdown */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => toggleMenuSection('donate')}
+                  >
+                    <Text style={styles.contextRowTitle}>☕ Tip / Donate Jar</Text>
+                    <Text style={styles.contextRowChevron}>
+                      {expandedSection === 'donate' ? '▴' : '▾'}
+                    </Text>
+                  </TouchableOpacity>
+                  {expandedSection === 'donate' && (
+                    <View style={styles.tipDropdownBox}>
+                      <Text style={styles.tipBlurb}>
+                        Enjoying Pantry Pal? Leave a tip to support new features and recipes:
+                      </Text>
+                      <View style={styles.tipButtonsRow}>
+                        {TIP_TIERS.map((tier) => {
+                          const displayPrice = tipPrices[tier.sku] || tier.fallbackPrice;
+                          const isBusy = purchasingSku === tier.sku;
+                          return (
+                            <TouchableOpacity
+                              key={tier.sku}
+                              style={styles.tipTierBtn}
+                              disabled={purchasingSku !== null}
+                              onPress={() => handleSendTip(tier.sku)}
+                            >
+                              {isBusy ? (
+                                <ActivityIndicator size="small" color="#1b4332" />
+                              ) : (
+                                <>
+                                  <Text style={styles.tipTierLabel}>{tier.label}</Text>
+                                  <Text style={styles.tipTierPrice}>{displayPrice}</Text>
+                                </>
+                              )}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  {/* 7. Random Action + Apply Row */}
+                  <View style={styles.contextFooter}>
+                    <TouchableOpacity
+                      style={styles.randomMenuBtn}
+                      onPress={handleRandomRecipe}
+                      disabled={randomLoading}
+                    >
+                      {randomLoading ? (
+                        <ActivityIndicator size="small" color="#fff" />
+                      ) : (
+                        <Text style={styles.randomMenuBtnText}>Random</Text>
+                      )}
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.applyMenuBtn}
+                      onPress={() => searchRecipes()}
+                    >
+                      <Text style={styles.applyMenuBtnText}>Apply & Search</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+
+              {/* Active Filters Summary Strip */}
+              {activeFilterCount > 0 && !menuOpen && (
+                <View style={styles.activeFiltersStrip}>
+                  <Text style={styles.activeFiltersText} numberOfLines={1}>
+                    Active: {[selectedRegion, ...selectedTags].filter(Boolean).join(' • ')}
+                  </Text>
+                  <TouchableOpacity onPress={clearAllFilters}>
+                    <Text style={styles.clearFiltersLink}>Clear</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* Find Recipes CTA */}
+              <TouchableOpacity style={styles.searchButton} onPress={() => searchRecipes()}>
+                <Text style={styles.searchButtonText}>Find Matching Recipes</Text>
+              </TouchableOpacity>
+
+              {/* Results List */}
+              {loading ? (
+                <ActivityIndicator size="large" color="#2e7d32" style={{ marginTop: 32 }} />
+              ) : (
+                <FlatList
+                  data={recipes}
+                  keyExtractor={(item) => item.id}
+                  contentContainerStyle={{ paddingBottom: 24 }}
+                  showsVerticalScrollIndicator={false}
+                  ListEmptyComponent={
+                    hasSearched ? (
+                      <View style={styles.emptyStateBox}>
+                        <Text style={styles.emptyText}>No matching recipes found.</Text>
+                        <TouchableOpacity
+                          style={styles.emptyActionBtn}
+                          onPress={() => setActiveScreen('pantry')}
+                        >
+                          <Text style={styles.emptyActionText}>Update My Pantry</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <View style={styles.emptyStateBox}>
+                        <Text style={styles.emptyText}>
+                          Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter, check your meal plan, or add a recipe.
+                        </Text>
+                      </View>
+                    )
+                  }
+                  renderItem={renderRecipeCard}
+                />
+              )}
+            </>
+          )}
+
+          {activeScreen === 'pantry' && (
+            /* ================= MY PANTRY SCREEN ================= */
+            <>
+              <View style={styles.topHeaderRow}>
+                <View>
+                  <Text style={styles.header}>My Pantry</Text>
+                  <Text style={styles.staplesBanner}>
+                    Always stocked: Salt, Pepper, Sugar, Flour
+                  </Text>
+                </View>
+                {pantry.length > 0 && (
+                  <TouchableOpacity onPress={confirmClearPantry}>
+                    <Text style={styles.clearText}>Clear All</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <ScrollView
+                style={styles.editorScroll}
+                contentContainerStyle={styles.editorContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
+                {/* Add Ingredient Card */}
+                <View style={styles.panelCard}>
+                  <Text style={styles.panelLabel}>Add to Pantry</Text>
+                  <View style={styles.inputRow}>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Type an ingredient (e.g., salmon)..."
+                      placeholderTextColor="#888"
+                      value={inputText}
+                      onChangeText={setInputText}
+                      onSubmitEditing={() => addIngredient(inputText)}
+                      returnKeyType="done"
+                      autoCorrect={false}
+                    />
+                    <TouchableOpacity
+                      style={styles.addButton}
+                      onPress={() => addIngredient(inputText)}
+                    >
+                      <Text style={styles.addButtonText}>Add</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Optional Weight Inputs when typing a Meat or Seafood item */}
+                  {showAddWeightInputs && (
+                    <View style={styles.addWeightRow}>
+                      <Text style={styles.weightPromptLabel}>Weight:</Text>
+                      <TextInput
+                        style={styles.weightInput}
+                        placeholder="0"
+                        placeholderTextColor="#888"
+                        keyboardType="number-pad"
+                        maxLength={3}
+                        value={inputLbs}
+                        onChangeText={(val) => setInputLbs(sanitizeWeight(val))}
+                      />
+                      <Text style={styles.weightUnit}>lb</Text>
+                      <TextInput
+                        style={styles.weightInput}
+                        placeholder="0"
+                        placeholderTextColor="#888"
+                        keyboardType="number-pad"
+                        maxLength={2}
+                        value={inputOz}
+                        onChangeText={(val) => setInputOz(sanitizeWeight(val))}
+                      />
+                      <Text style={styles.weightUnit}>oz</Text>
+                    </View>
+                  )}
+
+                  {/* Autocomplete Suggestions */}
+                  {suggestions.length > 0 && (
+                    <View style={styles.suggestionsBox}>
+                      {suggestions.map((item) => (
+                        <TouchableOpacity
+                          key={item}
+                          style={styles.suggestionItem}
+                          onPress={() => addIngredient(item)}
+                        >
+                          <Text style={styles.suggestionText}>+ {item}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+
+                  {/* Quick-Add Suggestions */}
+                  <Text style={styles.subLabel}>Quick Add</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.quickAddRow}
+                  >
+                    {QUICK_ADD_ITEMS.filter((item) => !pantryNames.includes(item)).map((item) => (
+                      <TouchableOpacity
+                        key={item}
+                        style={styles.quickChip}
+                        onPress={() => addIngredient(item, '', '')}
+                      >
+                        <Text style={styles.quickChipText}>+ {item}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+
+                {/* On-Hand Pantry Inventory List */}
+                <View style={styles.panelCard}>
+                  <Text style={styles.panelLabel}>
+                    On Hand ({pantry.length})
+                  </Text>
+
+                  {pantry.length === 0 ? (
+                    <Text style={styles.emptyPantryHint}>
+                      Your pantry is empty. Add ingredients above to start matching recipes.
+                    </Text>
+                  ) : (
+                    pantry.map((item) => {
+                      const trackWeight = isMeatOrSeafood(item.name);
+                      return (
+                        <View key={item.name} style={styles.pantryListRow}>
+                          <View style={{ flex: 1, marginRight: 8 }}>
+                            <Text style={styles.pantryListText}>{item.name}</Text>
+                            {trackWeight && (
+                              <View style={styles.inlineWeightRow}>
+                                <TextInput
+                                  style={styles.weightInputSmall}
+                                  placeholder="0"
+                                  placeholderTextColor="#999"
+                                  keyboardType="number-pad"
+                                  maxLength={3}
+                                  value={item.lbs ?? ''}
+                                  onChangeText={(val) => updateWeight(item.name, 'lbs', val)}
+                                />
+                                <Text style={styles.weightUnit}>lb</Text>
+                                <TextInput
+                                  style={styles.weightInputSmall}
+                                  placeholder="0"
+                                  placeholderTextColor="#999"
+                                  keyboardType="number-pad"
+                                  maxLength={2}
+                                  value={item.oz ?? ''}
+                                  onChangeText={(val) => updateWeight(item.name, 'oz', val)}
+                                />
+                                <Text style={styles.weightUnit}>oz</Text>
+                              </View>
+                            )}
+                          </View>
+                          <TouchableOpacity
+                            style={styles.removeItemBtn}
+                            onPress={() => removeIngredient(item.name)}
+                          >
+                            <Text style={styles.removeItemText}>Remove</Text>
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+
+                {/* Blocked Recipes Management */}
+                {blockedRecipes.length > 0 && (
+                  <View style={styles.panelCard}>
+                    <View style={styles.panelHeaderRow}>
+                      <Text style={styles.panelLabel}>
+                        Blocked Recipes ({blockedRecipes.length})
+                      </Text>
+                      <TouchableOpacity onPress={() => setBlockedRecipes([])}>
+                        <Text style={styles.clearText}>Unblock All</Text>
+                      </TouchableOpacity>
+                    </View>
+                    {blockedRecipes.map((b) => (
+                      <View key={b.id} style={styles.blockedRow}>
+                        <Text style={styles.blockedTitle} numberOfLines={1}>
+                          {b.title}
+                        </Text>
+                        <TouchableOpacity onPress={() => unblockRecipe(b.id)}>
+                          <Text style={styles.unblockText}>Unblock</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </ScrollView>
+
+              {/* Pinned Return to Recipe Search Button */}
               <TouchableOpacity
-                style={styles.pantryPillBtn}
+                style={styles.returnSearchBtn}
                 onPress={() => {
-                  closeMenu();
-                  setActiveScreen('pantry');
+                  Keyboard.dismiss();
+                  setActiveScreen('recipes');
+                  searchRecipes();
                 }}
               >
-                <Text style={styles.pantryPillText}>
-                  Pantry: {pantry.length} →
+                <Text style={styles.returnSearchBtnText}>
+                  Done — Return to Recipe Search
                 </Text>
               </TouchableOpacity>
-            </View>
+            </>
+          )}
 
-            {/* Triple-Line Context Menu Dropdown */}
-            {menuOpen && (
-              <View style={styles.contextMenu}>
-                {/* 1. Taste Dropdown */}
+          {activeScreen === 'calendar' && (
+            /* ================= 7-DAY MEAL CALENDAR SCREEN ================= */
+            <>
+              <View style={styles.topHeaderRow}>
+                <View>
+                  <Text style={styles.header}>7-Day Plan</Text>
+                  <Text style={styles.staplesBanner}>
+                    Tap any recipe in search to assign it to a day
+                  </Text>
+                </View>
+                {totalPlannedMeals > 0 && (
+                  <TouchableOpacity onPress={confirmClearWeek}>
+                    <Text style={styles.clearText}>Clear Week</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <ScrollView
+                style={styles.editorScroll}
+                contentContainerStyle={styles.editorContent}
+                showsVerticalScrollIndicator={false}
+              >
+                {DAYS_OF_WEEK.map((day) => {
+                  const dayRecipes = weeklyPlan[day];
+                  return (
+                    <View key={day} style={styles.panelCard}>
+                      <View style={styles.panelHeaderRow}>
+                        <Text style={styles.dayHeaderTitle}>{day}</Text>
+                        <TouchableOpacity
+                          style={styles.addDayMealBtn}
+                          onPress={() => setActiveScreen('recipes')}
+                        >
+                          <Text style={styles.addDayMealBtnText}>+ Browse</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {dayRecipes.length === 0 ? (
+                        <Text style={styles.emptyPantryHint}>No recipes assigned</Text>
+                      ) : (
+                        dayRecipes.map((recipe) => (
+                          <View key={`${day}-${recipe.id}`} style={styles.calendarMealRow}>
+                            <TouchableOpacity
+                              style={{ flex: 1, marginRight: 8 }}
+                              onPress={() => openRecipeDetail(recipe)}
+                            >
+                              <Text style={styles.calendarMealTitle} numberOfLines={1}>
+                                {recipe.title}
+                              </Text>
+                              <Text style={styles.favoriteSubText}>
+                                {recipe.region} • {recipe.tags.join(', ')}
+                              </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              style={styles.removeItemBtn}
+                              onPress={() => removeRecipeFromDay(day, recipe.id)}
+                            >
+                              <Text style={styles.removeItemText}>Remove</Text>
+                            </TouchableOpacity>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            </>
+          )}
+
+          {activeScreen === 'add' && (
+            /* ================= ADD RECIPE TO SUPABASE SCREEN ================= */
+            <>
+              <View style={styles.topHeaderRow}>
+                <View>
+                  <Text style={styles.header}>Add Recipe</Text>
+                  <Text style={styles.staplesBanner}>
+                    Validated & saved to the Supabase database
+                  </Text>
+                </View>
                 <TouchableOpacity
-                  style={styles.contextRow}
-                  onPress={() => toggleMenuSection('taste')}
+                  style={styles.pantryPillBtn}
+                  onPress={() => setActiveScreen('recipes')}
                 >
-                  <Text style={styles.contextRowTitle}>
-                    Taste {selectedTags.length > 0 ? `(${selectedTags.length})` : ''}
-                  </Text>
-                  <Text style={styles.contextRowChevron}>
-                    {expandedSection === 'taste' ? '▴' : '▾'}
-                  </Text>
+                  <Text style={styles.pantryPillText}>Cancel</Text>
                 </TouchableOpacity>
-                {expandedSection === 'taste' && (
-                  <View style={styles.subDropdown}>
+              </View>
+
+              <ScrollView
+                ref={addScrollRef}
+                style={styles.editorScroll}
+                contentContainerStyle={styles.editorContent}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                showsVerticalScrollIndicator={false}
+              >
+                <View style={styles.panelCard}>
+                  <View style={styles.requirementsBox}>
+                    <Text style={styles.requirementsTitle}>Database Requirements:</Text>
+                    <Text style={styles.requirementsItem}>
+                      • Every ingredient must include a quantity (e.g., "1 lb chicken", "2 tbsp oil")
+                    </Text>
+                    <Text style={styles.requirementsItem}>
+                      • Steps must include temperature/heat (e.g., "375°F", "medium heat") and time (e.g., "20 minutes")
+                    </Text>
+                  </View>
+
+                  <Text style={styles.panelLabel}>Recipe Title</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g., Garlic Butter Salmon"
+                    placeholderTextColor="#888"
+                    value={newTitle}
+                    onChangeText={setNewTitle}
+                  />
+
+                  <Text style={[styles.panelLabel, { marginTop: 12 }]}>Region / Cuisine</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g., Italian, Mexican, Homemade"
+                    placeholderTextColor="#888"
+                    value={newRegion}
+                    onChangeText={setNewRegion}
+                  />
+
+                  <Text style={[styles.panelLabel, { marginTop: 12 }]}>Taste & Category</Text>
+                  <View style={styles.tagChipsWrap}>
                     {TASTE_OPTIONS.map((tag) => {
-                      const active = selectedTags.includes(tag);
+                      const active = newTags.includes(tag);
                       return (
                         <TouchableOpacity
                           key={tag}
-                          style={[styles.subItem, active && styles.subItemActive]}
-                          onPress={() => toggleTag(tag)}
+                          style={[styles.tagChip, active && styles.tagChipActive]}
+                          onPress={() => toggleNewRecipeTag(tag)}
                         >
-                          <Text style={[styles.subItemText, active && styles.subItemTextActive]}>
-                            {active ? '✓  ' : '○  '}{tag}
+                          <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>
+                            {tag}
                           </Text>
                         </TouchableOpacity>
                       );
                     })}
                   </View>
-                )}
 
-                {/* 2. Region Dropdown */}
-                <TouchableOpacity
-                  style={styles.contextRow}
-                  onPress={() => toggleMenuSection('region')}
-                >
-                  <Text style={styles.contextRowTitle} numberOfLines={1}>
-                    Region: {selectedRegion ? selectedRegion : 'All'}
+                  <Text style={[styles.panelLabel, { marginTop: 12 }]}>
+                    Ingredients (one per line, with quantities)
                   </Text>
-                  <Text style={styles.contextRowChevron}>
-                    {expandedSection === 'region' ? '▴' : '▾'}
-                  </Text>
-                </TouchableOpacity>
-                {expandedSection === 'region' && (
-                  <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
-                    <TouchableOpacity
-                      style={[
-                        styles.subItem,
-                        selectedRegion === null && styles.subItemActive,
-                      ]}
-                      onPress={() => handleSelectRegion(null)}
-                    >
-                      <Text
-                        style={[
-                          styles.subItemText,
-                          selectedRegion === null && styles.subItemTextActive,
-                        ]}
-                      >
-                        All Regions
-                      </Text>
-                    </TouchableOpacity>
-                    {regions.map((region) => (
-                      <TouchableOpacity
-                        key={region}
-                        style={[
-                          styles.subItem,
-                          selectedRegion === region && styles.subItemActive,
-                        ]}
-                        onPress={() => handleSelectRegion(region)}
-                      >
-                        <Text
-                          style={[
-                            styles.subItemText,
-                            selectedRegion === region && styles.subItemTextActive,
-                          ]}
-                        >
-                          {region}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                )}
+                  <TextInput
+                    style={[styles.input, styles.multilineInput]}
+                    placeholder={'1 lb salmon\n2 cloves garlic\n1 tbsp butter'}
+                    placeholderTextColor="#888"
+                    multiline
+                    textAlignVertical="top"
+                    value={newIngredientsText}
+                    onChangeText={setNewIngredientsText}
+                    onFocus={() =>
+                      setTimeout(() => addScrollRef.current?.scrollTo({ y: 180, animated: true }), 150)
+                    }
+                  />
 
-                {/* 3. Favorites Dropdown */}
-                <TouchableOpacity
-                  style={styles.contextRow}
-                  onPress={() => toggleMenuSection('favorites')}
-                >
-                  <Text style={styles.contextRowTitle}>
-                    Favorites ({favorites.length})
+                  <Text style={[styles.panelLabel, { marginTop: 12 }]}>
+                    Instructions (one step per line, with temp & time)
                   </Text>
-                  <Text style={styles.contextRowChevron}>
-                    {expandedSection === 'favorites' ? '▴' : '▾'}
-                  </Text>
-                </TouchableOpacity>
-                {expandedSection === 'favorites' && (
-                  <View style={styles.subDropdown}>
-                    {favorites.length === 0 ? (
-                      <Text style={styles.dropdownEmpty}>
-                        No favorites yet. Tap ☆ on any recipe to save it.
-                      </Text>
-                    ) : (
-                      <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
-                        {favorites.map((fav) => (
-                          <View key={fav.id} style={styles.favoriteDropdownRow}>
-                            <TouchableOpacity
-                              style={{ flex: 1 }}
-                              onPress={() => openRecipeDetail(fav)}
-                            >
-                              <Text style={styles.subItemText} numberOfLines={1}>
-                                {fav.title}
-                              </Text>
-                              <Text style={styles.favoriteSubText}>{fav.region}</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              onPress={() => toggleFavorite(fav)}
-                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            >
-                              <Text style={styles.removeFavText}>✕</Text>
-                            </TouchableOpacity>
-                          </View>
-                        ))}
-                      </ScrollView>
-                    )}
-                  </View>
-                )}
+                  <TextInput
+                    style={[styles.input, styles.multilineInput]}
+                    placeholder={
+                      'Preheat skillet over medium heat.\nSear salmon in butter for 4 minutes per side until 145°F internal temp.'
+                    }
+                    placeholderTextColor="#888"
+                    multiline
+                    textAlignVertical="top"
+                    value={newInstructionsText}
+                    onChangeText={setNewInstructionsText}
+                    onFocus={() =>
+                      setTimeout(() => addScrollRef.current?.scrollToEnd({ animated: true }), 150)
+                    }
+                  />
 
-                {/* 4. 7-Day Meal Plan Quick View */}
-                <TouchableOpacity
-                  style={styles.contextRow}
-                  onPress={() => toggleMenuSection('calendar')}
-                >
-                  <Text style={styles.contextRowTitle}>
-                    7-Day Meal Plan ({totalPlannedMeals})
-                  </Text>
-                  <Text style={styles.contextRowChevron}>
-                    {expandedSection === 'calendar' ? '▴' : '▾'}
-                  </Text>
-                </TouchableOpacity>
-                {expandedSection === 'calendar' && (
-                  <View style={styles.subDropdown}>
-                    {totalPlannedMeals === 0 ? (
-                      <Text style={styles.dropdownEmpty}>
-                        No meals assigned yet. Tap any recipe and pick a day (Mon–Sun).
-                      </Text>
-                    ) : (
-                      <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
-                        {DAYS_OF_WEEK.map((day) => {
-                          const meals = weeklyPlan[day];
-                          if (meals.length === 0) return null;
-                          return (
-                            <View key={day} style={styles.contextDayGroup}>
-                              <Text style={styles.contextDayLabel}>{day}</Text>
-                              {meals.map((meal) => (
-                                <View key={`${day}-${meal.id}`} style={styles.contextDayMealRow}>
-                                  <TouchableOpacity
-                                    style={{ flex: 1 }}
-                                    onPress={() => openRecipeDetail(meal)}
-                                  >
-                                    <Text style={styles.subItemText} numberOfLines={1}>
-                                      • {meal.title}
-                                    </Text>
-                                  </TouchableOpacity>
-                                  <TouchableOpacity
-                                    onPress={() => removeRecipeFromDay(day, meal.id)}
-                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                                  >
-                                    <Text style={styles.removeFavText}>✕</Text>
-                                  </TouchableOpacity>
-                                </View>
-                              ))}
-                            </View>
-                          );
-                        })}
-                      </ScrollView>
-                    )}
-                  </View>
-                )}
-
-                {/* 5. Add Recipe Manually (Saves to Supabase) */}
-                <TouchableOpacity
-                  style={styles.contextRow}
-                  onPress={() => {
-                    closeMenu();
-                    setActiveScreen('add');
-                  }}
-                >
-                  <Text style={styles.addRecipeMenuTitle}>+ Add Recipe to Database</Text>
-                  <Text style={styles.contextRowChevron}>→</Text>
-                </TouchableOpacity>
-
-                {/* 6. Tip / Donate Jar Dropdown */}
-                <TouchableOpacity
-                  style={styles.contextRow}
-                  onPress={() => toggleMenuSection('donate')}
-                >
-                  <Text style={styles.contextRowTitle}>☕ Tip / Donate Jar</Text>
-                  <Text style={styles.contextRowChevron}>
-                    {expandedSection === 'donate' ? '▴' : '▾'}
-                  </Text>
-                </TouchableOpacity>
-                {expandedSection === 'donate' && (
-                  <View style={styles.tipDropdownBox}>
-                    <Text style={styles.tipBlurb}>
-                      Enjoying Pantry Pal? Leave a tip to support new features and recipes:
-                    </Text>
-                    <View style={styles.tipButtonsRow}>
-                      {TIP_TIERS.map((tier) => {
-                        const displayPrice = tipPrices[tier.sku] || tier.fallbackPrice;
-                        const isBusy = purchasingSku === tier.sku;
-                        return (
-                          <TouchableOpacity
-                            key={tier.sku}
-                            style={styles.tipTierBtn}
-                            disabled={purchasingSku !== null}
-                            onPress={() => handleSendTip(tier.sku)}
-                          >
-                            {isBusy ? (
-                              <ActivityIndicator size="small" color="#1b4332" />
-                            ) : (
-                              <>
-                                <Text style={styles.tipTierLabel}>{tier.label}</Text>
-                                <Text style={styles.tipTierPrice}>{displayPrice}</Text>
-                              </>
-                            )}
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </View>
-                )}
-
-                {/* 7. Random Action + Apply Row */}
-                <View style={styles.contextFooter}>
                   <TouchableOpacity
-                    style={styles.randomMenuBtn}
-                    onPress={handleRandomRecipe}
-                    disabled={randomLoading}
+                    style={[styles.saveRecipeBtn, submittingRecipe && { opacity: 0.7 }]}
+                    onPress={handleSaveRecipeToSupabase}
+                    disabled={submittingRecipe}
                   >
-                    {randomLoading ? (
+                    {submittingRecipe ? (
                       <ActivityIndicator size="small" color="#fff" />
                     ) : (
-                      <Text style={styles.randomMenuBtnText}>Random</Text>
+                      <Text style={styles.saveRecipeBtnText}>Validate & Save to Supabase</Text>
                     )}
                   </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.applyMenuBtn}
-                    onPress={() => searchRecipes()}
-                  >
-                    <Text style={styles.applyMenuBtnText}>Apply & Search</Text>
-                  </TouchableOpacity>
                 </View>
-              </View>
-            )}
+              </ScrollView>
+            </>
+          )}
+        </View>
 
-            {/* Active Filters Summary Strip */}
-            {activeFilterCount > 0 && !menuOpen && (
-              <View style={styles.activeFiltersStrip}>
-                <Text style={styles.activeFiltersText} numberOfLines={1}>
-                  Active: {[selectedRegion, ...selectedTags].filter(Boolean).join(' • ')}
-                </Text>
-                <TouchableOpacity onPress={clearAllFilters}>
-                  <Text style={styles.clearFiltersLink}>Clear</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* Find Recipes CTA */}
-            <TouchableOpacity style={styles.searchButton} onPress={() => searchRecipes()}>
-              <Text style={styles.searchButtonText}>Find Matching Recipes</Text>
-            </TouchableOpacity>
-
-            {/* Results List */}
-            {loading ? (
-              <ActivityIndicator size="large" color="#2e7d32" style={{ marginTop: 32 }} />
-            ) : (
-              <FlatList
-                data={recipes}
-                keyExtractor={(item) => item.id}
-                contentContainerStyle={{ paddingBottom: 24 }}
-                showsVerticalScrollIndicator={false}
-                ListEmptyComponent={
-                  hasSearched ? (
-                    <View style={styles.emptyStateBox}>
-                      <Text style={styles.emptyText}>No matching recipes found.</Text>
-                      <TouchableOpacity
-                        style={styles.emptyActionBtn}
-                        onPress={() => setActiveScreen('pantry')}
-                      >
-                        <Text style={styles.emptyActionText}>Update My Pantry</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : (
-                    <View style={styles.emptyStateBox}>
-                      <Text style={styles.emptyText}>
-                        Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter, check your meal plan, or add a recipe.
-                      </Text>
-                    </View>
-                  )
-                }
-                renderItem={renderRecipeCard}
-              />
-            )}
-          </>
-        )}
-
-        {activeScreen === 'pantry' && (
-          /* ================= MY PANTRY SCREEN ================= */
-          <>
-            <View style={styles.topHeaderRow}>
-              <View>
-                <Text style={styles.header}>My Pantry</Text>
-                <Text style={styles.staplesBanner}>
-                  Always stocked: Salt, Pepper, Sugar, Flour
-                </Text>
-              </View>
-              {pantry.length > 0 && (
-                <TouchableOpacity onPress={confirmClearPantry}>
-                  <Text style={styles.clearText}>Clear All</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            <ScrollView
-              style={styles.editorScroll}
-              contentContainerStyle={styles.editorContent}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-            >
-              {/* Add Ingredient Card */}
-              <View style={styles.panelCard}>
-                <Text style={styles.panelLabel}>Add to Pantry</Text>
-                <View style={styles.inputRow}>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Type an ingredient (e.g., salmon)..."
-                    placeholderTextColor="#888"
-                    value={inputText}
-                    onChangeText={setInputText}
-                    onSubmitEditing={() => addIngredient(inputText)}
-                    returnKeyType="done"
-                    autoCorrect={false}
-                  />
-                  <TouchableOpacity
-                    style={styles.addButton}
-                    onPress={() => addIngredient(inputText)}
-                  >
-                    <Text style={styles.addButtonText}>Add</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* Optional Weight Inputs when typing a Meat or Seafood item */}
-                {showAddWeightInputs && (
-                  <View style={styles.addWeightRow}>
-                    <Text style={styles.weightPromptLabel}>Weight:</Text>
-                    <TextInput
-                      style={styles.weightInput}
-                      placeholder="0"
-                      placeholderTextColor="#888"
-                      keyboardType="number-pad"
-                      maxLength={3}
-                      value={inputLbs}
-                      onChangeText={(val) => setInputLbs(sanitizeWeight(val))}
-                    />
-                    <Text style={styles.weightUnit}>lb</Text>
-                    <TextInput
-                      style={styles.weightInput}
-                      placeholder="0"
-                      placeholderTextColor="#888"
-                      keyboardType="number-pad"
-                      maxLength={2}
-                      value={inputOz}
-                      onChangeText={(val) => setInputOz(sanitizeWeight(val))}
-                    />
-                    <Text style={styles.weightUnit}>oz</Text>
-                  </View>
-                )}
-
-                {/* Autocomplete Suggestions */}
-                {suggestions.length > 0 && (
-                  <View style={styles.suggestionsBox}>
-                    {suggestions.map((item) => (
-                      <TouchableOpacity
-                        key={item}
-                        style={styles.suggestionItem}
-                        onPress={() => addIngredient(item)}
-                      >
-                        <Text style={styles.suggestionText}>+ {item}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-
-                {/* Quick-Add Suggestions */}
-                <Text style={styles.subLabel}>Quick Add</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={styles.quickAddRow}
-                >
-                  {QUICK_ADD_ITEMS.filter((item) => !pantryNames.includes(item)).map((item) => (
-                    <TouchableOpacity
-                      key={item}
-                      style={styles.quickChip}
-                      onPress={() => addIngredient(item, '', '')}
-                    >
-                      <Text style={styles.quickChipText}>+ {item}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              </View>
-
-              {/* On-Hand Pantry Inventory List */}
-              <View style={styles.panelCard}>
-                <Text style={styles.panelLabel}>
-                  On Hand ({pantry.length})
-                </Text>
-
-                {pantry.length === 0 ? (
-                  <Text style={styles.emptyPantryHint}>
-                    Your pantry is empty. Add ingredients above to start matching recipes.
-                  </Text>
-                ) : (
-                  pantry.map((item) => {
-                    const trackWeight = isMeatOrSeafood(item.name);
-                    return (
-                      <View key={item.name} style={styles.pantryListRow}>
-                        <View style={{ flex: 1, marginRight: 8 }}>
-                          <Text style={styles.pantryListText}>{item.name}</Text>
-                          {trackWeight && (
-                            <View style={styles.inlineWeightRow}>
-                              <TextInput
-                                style={styles.weightInputSmall}
-                                placeholder="0"
-                                placeholderTextColor="#999"
-                                keyboardType="number-pad"
-                                maxLength={3}
-                                value={item.lbs ?? ''}
-                                onChangeText={(val) => updateWeight(item.name, 'lbs', val)}
-                              />
-                              <Text style={styles.weightUnit}>lb</Text>
-                              <TextInput
-                                style={styles.weightInputSmall}
-                                placeholder="0"
-                                placeholderTextColor="#999"
-                                keyboardType="number-pad"
-                                maxLength={2}
-                                value={item.oz ?? ''}
-                                onChangeText={(val) => updateWeight(item.name, 'oz', val)}
-                              />
-                              <Text style={styles.weightUnit}>oz</Text>
-                            </View>
-                          )}
-                        </View>
-                        <TouchableOpacity
-                          style={styles.removeItemBtn}
-                          onPress={() => removeIngredient(item.name)}
-                        >
-                          <Text style={styles.removeItemText}>Remove</Text>
-                        </TouchableOpacity>
-                      </View>
-                    );
-                  })
-                )}
-              </View>
-
-              {/* Blocked Recipes Management */}
-              {blockedRecipes.length > 0 && (
-                <View style={styles.panelCard}>
-                  <View style={styles.panelHeaderRow}>
-                    <Text style={styles.panelLabel}>
-                      Blocked Recipes ({blockedRecipes.length})
-                    </Text>
-                    <TouchableOpacity onPress={() => setBlockedRecipes([])}>
-                      <Text style={styles.clearText}>Unblock All</Text>
-                    </TouchableOpacity>
-                  </View>
-                  {blockedRecipes.map((b) => (
-                    <View key={b.id} style={styles.blockedRow}>
-                      <Text style={styles.blockedTitle} numberOfLines={1}>
-                        {b.title}
-                      </Text>
-                      <TouchableOpacity onPress={() => unblockRecipe(b.id)}>
-                        <Text style={styles.unblockText}>Unblock</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </ScrollView>
-
-            {/* Pinned Return to Recipe Search Button */}
-            <TouchableOpacity
-              style={styles.returnSearchBtn}
-              onPress={() => {
-                Keyboard.dismiss();
-                setActiveScreen('recipes');
-                searchRecipes();
-              }}
-            >
-              <Text style={styles.returnSearchBtnText}>
-                Done — Return to Recipe Search
-              </Text>
-            </TouchableOpacity>
-          </>
-        )}
-
-        {activeScreen === 'calendar' && (
-          /* ================= 7-DAY MEAL CALENDAR SCREEN ================= */
-          <>
-            <View style={styles.topHeaderRow}>
-              <View>
-                <Text style={styles.header}>7-Day Plan</Text>
-                <Text style={styles.staplesBanner}>
-                  Tap any recipe in search to assign it to a day
-                </Text>
-              </View>
-              {totalPlannedMeals > 0 && (
-                <TouchableOpacity onPress={confirmClearWeek}>
-                  <Text style={styles.clearText}>Clear Week</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-
-            <ScrollView
-              style={styles.editorScroll}
-              contentContainerStyle={styles.editorContent}
-              showsVerticalScrollIndicator={false}
-            >
-              {DAYS_OF_WEEK.map((day) => {
-                const dayRecipes = weeklyPlan[day];
-                return (
-                  <View key={day} style={styles.panelCard}>
-                    <View style={styles.panelHeaderRow}>
-                      <Text style={styles.dayHeaderTitle}>{day}</Text>
-                      <TouchableOpacity
-                        style={styles.addDayMealBtn}
-                        onPress={() => setActiveScreen('recipes')}
-                      >
-                        <Text style={styles.addDayMealBtnText}>+ Browse</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    {dayRecipes.length === 0 ? (
-                      <Text style={styles.emptyPantryHint}>No recipes assigned</Text>
-                    ) : (
-                      dayRecipes.map((recipe) => (
-                        <View key={`${day}-${recipe.id}`} style={styles.calendarMealRow}>
-                          <TouchableOpacity
-                            style={{ flex: 1, marginRight: 8 }}
-                            onPress={() => openRecipeDetail(recipe)}
-                          >
-                            <Text style={styles.calendarMealTitle} numberOfLines={1}>
-                              {recipe.title}
-                            </Text>
-                            <Text style={styles.favoriteSubText}>
-                              {recipe.region} • {recipe.tags.join(', ')}
-                            </Text>
-                          </TouchableOpacity>
-
-                          <TouchableOpacity
-                            style={styles.removeItemBtn}
-                            onPress={() => removeRecipeFromDay(day, recipe.id)}
-                          >
-                            <Text style={styles.removeItemText}>Remove</Text>
-                          </TouchableOpacity>
-                        </View>
-                      ))
-                    )}
-                  </View>
-                );
-              })}
-            </ScrollView>
-          </>
-        )}
-
-        {activeScreen === 'add' && (
-          /* ================= ADD RECIPE TO SUPABASE SCREEN ================= */
-          <>
-            <View style={styles.topHeaderRow}>
-              <View>
-                <Text style={styles.header}>Add Recipe</Text>
-                <Text style={styles.staplesBanner}>
-                  Validated & saved to the Supabase database
-                </Text>
-              </View>
-              <TouchableOpacity
-                style={styles.pantryPillBtn}
-                onPress={() => setActiveScreen('recipes')}
-              >
-                <Text style={styles.pantryPillText}>Cancel</Text>
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView
-              style={styles.editorScroll}
-              contentContainerStyle={styles.editorContent}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-            >
-              <View style={styles.panelCard}>
-                <View style={styles.requirementsBox}>
-                  <Text style={styles.requirementsTitle}>Database Requirements:</Text>
-                  <Text style={styles.requirementsItem}>
-                    • Every ingredient must include a quantity (e.g., "1 lb chicken", "2 tbsp oil")
-                  </Text>
-                  <Text style={styles.requirementsItem}>
-                    • Steps must include temperature/heat (e.g., "375°F", "medium heat") and time (e.g., "20 minutes")
-                  </Text>
-                </View>
-
-                <Text style={styles.panelLabel}>Recipe Title</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g., Garlic Butter Salmon"
-                  placeholderTextColor="#888"
-                  value={newTitle}
-                  onChangeText={setNewTitle}
-                />
-
-                <Text style={[styles.panelLabel, { marginTop: 12 }]}>Region / Cuisine</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g., Italian, Mexican, Homemade"
-                  placeholderTextColor="#888"
-                  value={newRegion}
-                  onChangeText={setNewRegion}
-                />
-
-                <Text style={[styles.panelLabel, { marginTop: 12 }]}>Taste & Category</Text>
-                <View style={styles.tagChipsWrap}>
-                  {TASTE_OPTIONS.map((tag) => {
-                    const active = newTags.includes(tag);
-                    return (
-                      <TouchableOpacity
-                        key={tag}
-                        style={[styles.tagChip, active && styles.tagChipActive]}
-                        onPress={() => toggleNewRecipeTag(tag)}
-                      >
-                        <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>
-                          {tag}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <Text style={[styles.panelLabel, { marginTop: 12 }]}>
-                  Ingredients (one per line, with quantities)
-                </Text>
-                <TextInput
-                  style={[styles.input, styles.multilineInput]}
-                  placeholder={'1 lb salmon\n2 cloves garlic\n1 tbsp butter'}
-                  placeholderTextColor="#888"
-                  multiline
-                  textAlignVertical="top"
-                  value={newIngredientsText}
-                  onChangeText={setNewIngredientsText}
-                />
-
-                <Text style={[styles.panelLabel, { marginTop: 12 }]}>
-                  Instructions (one step per line, with temp & time)
-                </Text>
-                <TextInput
-                  style={[styles.input, styles.multilineInput]}
-                  placeholder={
-                    'Preheat skillet over medium heat.\nSear salmon in butter for 4 minutes per side until 145°F internal temp.'
-                  }
-                  placeholderTextColor="#888"
-                  multiline
-                  textAlignVertical="top"
-                  value={newInstructionsText}
-                  onChangeText={setNewInstructionsText}
-                />
-
-                <TouchableOpacity
-                  style={[styles.saveRecipeBtn, submittingRecipe && { opacity: 0.7 }]}
-                  onPress={handleSaveRecipeToSupabase}
-                  disabled={submittingRecipe}
-                >
-                  {submittingRecipe ? (
-                    <ActivityIndicator size="small" color="#fff" />
-                  ) : (
-                    <Text style={styles.saveRecipeBtnText}>Validate & Save to Supabase</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </ScrollView>
-          </>
-        )}
-      </View>
-
-      {/* Bottom Navigation Bar */}
-      <View style={styles.tabBar}>
-        <TouchableOpacity
-          style={styles.tabButton}
-          onPress={() => {
-            closeMenu();
-            setActiveScreen('recipes');
-          }}
-        >
-          <Text style={[styles.tabText, activeScreen === 'recipes' && styles.tabTextActive]}>
-            Recipes
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.tabButton}
-          onPress={() => {
-            closeMenu();
-            setActiveScreen('pantry');
-          }}
-        >
-          <Text style={[styles.tabText, activeScreen === 'pantry' && styles.tabTextActive]}>
-            My Pantry ({pantry.length})
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.tabButton}
-          onPress={() => {
-            closeMenu();
-            setActiveScreen('calendar');
-          }}
-        >
-          <Text style={[styles.tabText, activeScreen === 'calendar' && styles.tabTextActive]}>
-            Calendar ({totalPlannedMeals})
-          </Text>
-        </TouchableOpacity>
-      </View>
+        {/* Bottom Navigation Bar */}
+        <View style={styles.tabBar}>
+          <TouchableOpacity
+            style={styles.tabButton}
+            onPress={() => {
+              closeMenu();
+              setActiveScreen('recipes');
+            }}
+          >
+            <Text style={[styles.tabText, activeScreen === 'recipes' && styles.tabTextActive]}>
+              Recipes
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.tabButton}
+            onPress={() => {
+              closeMenu();
+              setActiveScreen('pantry');
+            }}
+          >
+            <Text style={[styles.tabText, activeScreen === 'pantry' && styles.tabTextActive]}>
+              My Pantry ({pantry.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.tabButton}
+            onPress={() => {
+              closeMenu();
+              setActiveScreen('calendar');
+            }}
+          >
+            <Text style={[styles.tabText, activeScreen === 'calendar' && styles.tabTextActive]}>
+              Calendar ({totalPlannedMeals})
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </KeyboardAvoidingView>
 
       {/* Recipe Detail Modal */}
       <Modal
@@ -2098,7 +2117,7 @@ const styles = StyleSheet.create({
 
   // Pantry, Calendar & Add Recipe Cards
   editorScroll: { flex: 1 },
-  editorContent: { paddingBottom: 16 },
+  editorContent: { paddingBottom: 140 },
   panelCard: {
     backgroundColor: '#fff',
     borderRadius: 12,
