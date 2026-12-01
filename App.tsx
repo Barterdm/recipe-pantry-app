@@ -50,12 +50,37 @@ type BlockedRecipe = {
   title: string;
 };
 
-type ActiveScreen = 'recipes' | 'pantry';
-type MenuSection = 'taste' | 'region' | 'favorites' | null;
+type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday';
+
+type WeeklyPlan = Record<DayOfWeek, RecipeMatch[]>;
+
+type ActiveScreen = 'recipes' | 'pantry' | 'calendar' | 'add';
+type MenuSection = 'taste' | 'region' | 'favorites' | 'calendar' | null;
 
 const PANTRY_STORAGE_KEY = '@recipe_pantry_items';
 const FAVORITES_STORAGE_KEY = '@recipe_favorites';
 const BLOCKED_STORAGE_KEY = '@recipe_blocked';
+const CALENDAR_STORAGE_KEY = '@recipe_weekly_calendar';
+
+const DAYS_OF_WEEK: DayOfWeek[] = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
+
+const EMPTY_WEEKLY_PLAN: WeeklyPlan = {
+  Monday: [],
+  Tuesday: [],
+  Wednesday: [],
+  Thursday: [],
+  Friday: [],
+  Saturday: [],
+  Sunday: [],
+};
 
 const DEFAULT_PANTRY: PantryItem[] = [
   { name: 'chicken', lbs: '1', oz: '0' },
@@ -63,7 +88,20 @@ const DEFAULT_PANTRY: PantryItem[] = [
   { name: 'onion' },
 ];
 
-const DEFAULT_STAPLES = ['salt', 'pepper', 'black pepper', 'sugar', 'flour', 'all-purpose flour'];
+const DEFAULT_STAPLES = [
+  'salt',
+  'kosher salt',
+  'sea salt',
+  'salt and pepper',
+  'pepper',
+  'black pepper',
+  'ground black pepper',
+  'white pepper',
+  'sugar',
+  'flour',
+  'all-purpose flour',
+];
+
 const QUICK_ADD_ITEMS = ['chicken', 'garlic', 'onion', 'tomatoes', 'rice', 'eggs', 'pasta', 'beef', 'salmon', 'shrimp'];
 const TASTE_OPTIONS = ['Spicy', 'Savory', 'Vegan', 'Vegetarian', 'Seafood', 'Dessert'];
 
@@ -75,6 +113,33 @@ const MEAT_AND_SEAFOOD_KEYWORDS = [
   'haddock', 'mackerel', 'sardine', 'anchovy', 'squid', 'calamari',
   'octopus', 'mussel', 'clam', 'oyster', 'scallop', 'tilapia', 'trout', 'seafood',
 ];
+
+const isAlwaysStocked = (ingredient: string): boolean => {
+  const lower = ingredient.toLowerCase().trim();
+  if (DEFAULT_STAPLES.includes(lower)) return true;
+  if (/\bsalt\b/.test(lower)) return true;
+  if (
+    /\bpepper(corn|corns)?\b/.test(lower) &&
+    !/\b(bell|green|red|yellow|orange|sweet|hot|chili|chilli|jalapeno|jalapeño|cayenne|serrano|poblano|habanero|banana|ghost|ancho|chipotle|sichuan|szechuan)\b/.test(lower)
+  ) {
+    return true;
+  }
+  if (/\b(sugar|granulated sugar|white sugar|all-purpose flour|flour)\b/.test(lower)) {
+    return true;
+  }
+  return false;
+};
+
+const stripStaplesFromMatch = (match: RecipeMatch): RecipeMatch => {
+  const filteredMissing = (match.missing_ingredients || []).filter(
+    (ing) => !isAlwaysStocked(ing)
+  );
+  return {
+    ...match,
+    missing_ingredients: filteredMissing,
+    missing_count: filteredMissing.length,
+  };
+};
 
 const isMeatOrSeafood = (name: string): boolean => {
   const lower = name.trim().toLowerCase();
@@ -128,6 +193,59 @@ const parseWeightInOz = (ingredientLine: string): number | null => {
   return null;
 };
 
+const normalizeIngredientLine = (line: string): string => {
+  return line
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/^[\d\s/.,-]+/, '')
+    .replace(
+      /^(cups?|tbsp\.?|tablespoons?|tsp\.?|teaspoons?|lbs?\.?|pounds?|oz\.?|ounces?|cloves?|cans?|packages?|slices?|pinch|dash|g|grams?|kg|ml|liters?|bunch|head|sprigs?|stalks?)\s+/i,
+      ''
+    )
+    .replace(/^of\s+/i, '')
+    .split(',')[0]
+    .trim();
+};
+
+const validateRecipeSubmission = (
+  title: string,
+  ingredients: string[],
+  instructions: string[]
+): string | null => {
+  if (!title.trim()) {
+    return 'Please enter a recipe title.';
+  }
+  if (ingredients.length === 0) {
+    return 'Please enter at least one ingredient.';
+  }
+
+  for (const ing of ingredients) {
+    if (!/\d/.test(ing)) {
+      return `Ingredient "${ing}" must include a quantity (e.g., "1 lb chicken" or "2 tbsp olive oil").`;
+    }
+  }
+
+  if (instructions.length === 0) {
+    return 'Please enter at least one instruction step.';
+  }
+
+  const combinedSteps = instructions.join(' ');
+  const hasTemp =
+    /(\d{2,3}\s*°?\s*[fc]\b|degrees|low heat|medium-low heat|medium heat|medium-high heat|high heat|simmer|boil|broil)/i.test(
+      combinedSteps
+    );
+  if (!hasTemp) {
+    return 'Instructions must specify a cooking temperature or heat level (e.g., "375°F", "180°C", or "medium heat").';
+  }
+
+  const hasTime = /(\d+\s*(sec|second|min|minute|hr|hour)s?\b)/i.test(combinedSteps);
+  if (!hasTime) {
+    return 'Instructions must specify a cooking time (e.g., "15 minutes" or "1 hour").';
+  }
+
+  return null;
+};
+
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<ActiveScreen>('recipes');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -144,6 +262,15 @@ export default function App() {
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<RecipeMatch[]>([]);
   const [blockedRecipes, setBlockedRecipes] = useState<BlockedRecipe[]>([]);
+  const [weeklyPlan, setWeeklyPlan] = useState<WeeklyPlan>(EMPTY_WEEKLY_PLAN);
+
+  // Add Recipe Form State (submits to Supabase)
+  const [newTitle, setNewTitle] = useState('');
+  const [newRegion, setNewRegion] = useState('');
+  const [newTags, setNewTags] = useState<string[]>(['Savory']);
+  const [newIngredientsText, setNewIngredientsText] = useState('');
+  const [newInstructionsText, setNewInstructionsText] = useState('');
+  const [submittingRecipe, setSubmittingRecipe] = useState(false);
 
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [recipes, setRecipes] = useState<RecipeMatch[]>([]);
@@ -160,6 +287,11 @@ export default function App() {
   const pantryNames = useMemo(() => pantry.map((item) => item.name), [pantry]);
   const activeFilterCount = (selectedRegion ? 1 : 0) + selectedTags.length;
   const showAddWeightInputs = isMeatOrSeafood(inputText);
+
+  const totalPlannedMeals = useMemo(
+    () => DAYS_OF_WEEK.reduce((sum, day) => sum + weeklyPlan[day].length, 0),
+    [weeklyPlan]
+  );
 
   // Evaluate meat/seafood requirements for the "Make" button
   const makeAnalysis = useMemo(() => {
@@ -209,16 +341,25 @@ export default function App() {
     };
   }, [recipeDetail, pantry]);
 
-  // Load saved pantry, favorites, blocked list, and regions on startup
+  const fetchRegions = async () => {
+    const regionsRes = await supabase.rpc('get_regions');
+    if (!regionsRes.error && regionsRes.data) {
+      setRegions(regionsRes.data.map((r: { region: string }) => r.region));
+    }
+  };
+
+  // Load saved pantry, favorites, blocked list, weekly calendar, and regions on startup
   useEffect(() => {
     const loadInitialData = async () => {
       try {
-        const [savedPantry, savedFavorites, savedBlocked, regionsRes] = await Promise.all([
+        const [savedPantry, savedFavorites, savedBlocked, savedCalendar] = await Promise.all([
           AsyncStorage.getItem(PANTRY_STORAGE_KEY),
           AsyncStorage.getItem(FAVORITES_STORAGE_KEY),
           AsyncStorage.getItem(BLOCKED_STORAGE_KEY),
-          supabase.rpc('get_regions'),
+          AsyncStorage.getItem(CALENDAR_STORAGE_KEY),
+          fetchRegions(),
         ]);
+
         if (savedPantry !== null) {
           const parsed = JSON.parse(savedPantry);
           if (Array.isArray(parsed)) {
@@ -230,8 +371,9 @@ export default function App() {
         }
         if (savedFavorites !== null) setFavorites(JSON.parse(savedFavorites));
         if (savedBlocked !== null) setBlockedRecipes(JSON.parse(savedBlocked));
-        if (!regionsRes.error && regionsRes.data) {
-          setRegions(regionsRes.data.map((r: { region: string }) => r.region));
+        if (savedCalendar !== null) {
+          const parsedCal = JSON.parse(savedCalendar);
+          setWeeklyPlan({ ...EMPTY_WEEKLY_PLAN, ...parsedCal });
         }
       } catch (err) {
         console.error('Failed to load initial data:', err);
@@ -265,6 +407,14 @@ export default function App() {
       console.error('Failed to save blocked recipes:', err)
     );
   }, [blockedRecipes, storageLoaded]);
+
+  // Persist 7-day calendar
+  useEffect(() => {
+    if (!storageLoaded) return;
+    AsyncStorage.setItem(CALENDAR_STORAGE_KEY, JSON.stringify(weeklyPlan)).catch((err) =>
+      console.error('Failed to save weekly calendar:', err)
+    );
+  }, [weeklyPlan, storageLoaded]);
 
   // Debounced autocomplete query
   useEffect(() => {
@@ -334,6 +484,89 @@ export default function App() {
     Alert.alert('Clear Pantry', 'Remove all ingredients from your pantry?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Clear All', style: 'destructive', onPress: () => setPantry([]) },
+    ]);
+  };
+
+  const toggleNewRecipeTag = (tag: string) => {
+    setNewTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  // Validate and save recipe directly to Supabase
+  const handleSaveRecipeToSupabase = async () => {
+    const title = newTitle.trim();
+    const region = newRegion.trim() || 'Homemade';
+    const displayIngredients = newIngredientsText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const instructions = newInstructionsText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    const validationError = validateRecipeSubmission(title, displayIngredients, instructions);
+    if (validationError) {
+      Alert.alert('Recipe Check Failed', validationError);
+      return;
+    }
+
+    const normalizedIngredients = Array.from(
+      new Set(displayIngredients.map(normalizeIngredientLine).filter(Boolean))
+    );
+
+    setSubmittingRecipe(true);
+    const { error } = await supabase.rpc('submit_community_recipe', {
+      p_title: title,
+      p_region: region,
+      p_tags: newTags.length > 0 ? newTags : ['Savory'],
+      p_display_ingredients: displayIngredients,
+      p_normalized_ingredients: normalizedIngredients,
+      p_instructions: instructions,
+    });
+    setSubmittingRecipe(false);
+
+    if (error) {
+      Alert.alert('Could Not Save Recipe', error.message);
+      return;
+    }
+
+    setNewTitle('');
+    setNewRegion('');
+    setNewTags(['Savory']);
+    setNewIngredientsText('');
+    setNewInstructionsText('');
+    Keyboard.dismiss();
+
+    await fetchRegions();
+    Alert.alert('Saved to Database', `"${title}" passed validation and is now live in the recipe database.`);
+    setActiveScreen('recipes');
+    searchRecipes();
+  };
+
+  // 7-Day Calendar Assignment & Removal
+  const toggleRecipeOnDay = (day: DayOfWeek, recipe: RecipeMatch) => {
+    setWeeklyPlan((prev) => {
+      const exists = prev[day].some((r) => r.id === recipe.id);
+      const updatedDay = exists
+        ? prev[day].filter((r) => r.id !== recipe.id)
+        : [...prev[day], recipe];
+      return { ...prev, [day]: updatedDay };
+    });
+  };
+
+  const removeRecipeFromDay = (day: DayOfWeek, recipeId: string) => {
+    setWeeklyPlan((prev) => ({
+      ...prev,
+      [day]: prev[day].filter((r) => r.id !== recipeId),
+    }));
+  };
+
+  const confirmClearWeek = () => {
+    Alert.alert('Clear 7-Day Calendar', 'Remove all scheduled recipes from this week?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Clear Week', style: 'destructive', onPress: () => setWeeklyPlan(EMPTY_WEEKLY_PLAN) },
     ]);
   };
 
@@ -425,9 +658,10 @@ export default function App() {
 
     const regionToUse = overrideRegion !== undefined ? overrideRegion : selectedRegion;
     const excludedIds = blockedRecipes.map((b) => b.id);
+    const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
 
     const { data, error } = await supabase.rpc('match_recipes', {
-      user_pantry: pantryNames,
+      user_pantry: effectivePantry,
       filter_region: regionToUse,
       filter_tags: selectedTags.length > 0 ? selectedTags : null,
       excluded_ids: excludedIds,
@@ -437,7 +671,10 @@ export default function App() {
       console.error('Supabase RPC Error:', error.message);
       setRecipes([]);
     } else {
-      setRecipes(data || []);
+      const cleaned = (data || [])
+        .map(stripStaplesFromMatch)
+        .sort((a: RecipeMatch, b: RecipeMatch) => a.missing_count - b.missing_count);
+      setRecipes(cleaned);
     }
     setLoading(false);
   };
@@ -453,9 +690,10 @@ export default function App() {
     setRandomLoading(true);
 
     const excludedIds = blockedRecipes.map((b) => b.id);
+    const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
 
     const { data, error } = await supabase.rpc('get_random_recipe', {
-      user_pantry: pantryNames,
+      user_pantry: effectivePantry,
       filter_region: selectedRegion,
       filter_tags: selectedTags.length > 0 ? selectedTags : null,
       max_missing: 2,
@@ -478,7 +716,7 @@ export default function App() {
       return;
     }
 
-    openRecipeDetail(data[0]);
+    openRecipeDetail(stripStaplesFromMatch(data[0]));
   };
 
   const openRecipeDetail = async (match: RecipeMatch) => {
@@ -509,13 +747,17 @@ export default function App() {
   };
 
   const isIngredientMissing = (displayIngredient: string): boolean => {
+    if (isAlwaysStocked(displayIngredient)) return false;
     const lower = displayIngredient.toLowerCase();
-    const effectivePantry = [...pantryNames, ...DEFAULT_STAPLES];
-    return !effectivePantry.some((item) => lower.includes(item.toLowerCase()));
+    return !pantryNames.some((item) => lower.includes(item.toLowerCase()));
   };
 
   const renderRecipeCard = ({ item }: { item: RecipeMatch }) => {
     const bookmarked = isFavorite(item.id);
+    const assignedDays = DAYS_OF_WEEK.filter((d) =>
+      weeklyPlan[d].some((planned) => planned.id === item.id)
+    );
+
     return (
       <TouchableOpacity
         style={styles.card}
@@ -546,6 +788,11 @@ export default function App() {
 
         <View style={styles.metaRow}>
           <Text style={styles.regionBadge}>{item.region}</Text>
+          {assignedDays.length > 0 && (
+            <Text style={styles.plannedBadge}>
+              📅 {assignedDays.map((d) => d.slice(0, 3)).join(', ')}
+            </Text>
+          )}
           <Text style={styles.tagsText} numberOfLines={1}>
             {item.tags.join(' • ')}
           </Text>
@@ -568,7 +815,7 @@ export default function App() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.content}>
-        {activeScreen === 'recipes' ? (
+        {activeScreen === 'recipes' && (
           /* ================= RECIPES SCREEN ================= */
           <>
             <View style={styles.topHeaderRow}>
@@ -743,7 +990,71 @@ export default function App() {
                   </View>
                 )}
 
-                {/* 4. Random Action + Apply Row */}
+                {/* 4. 7-Day Meal Plan Quick View */}
+                <TouchableOpacity
+                  style={styles.contextRow}
+                  onPress={() => toggleMenuSection('calendar')}
+                >
+                  <Text style={styles.contextRowTitle}>
+                    7-Day Meal Plan ({totalPlannedMeals})
+                  </Text>
+                  <Text style={styles.contextRowChevron}>
+                    {expandedSection === 'calendar' ? '▴' : '▾'}
+                  </Text>
+                </TouchableOpacity>
+                {expandedSection === 'calendar' && (
+                  <View style={styles.subDropdown}>
+                    {totalPlannedMeals === 0 ? (
+                      <Text style={styles.dropdownEmpty}>
+                        No meals assigned yet. Tap any recipe and pick a day (Mon–Sun).
+                      </Text>
+                    ) : (
+                      <ScrollView style={styles.subDropdownScroll} nestedScrollEnabled>
+                        {DAYS_OF_WEEK.map((day) => {
+                          const meals = weeklyPlan[day];
+                          if (meals.length === 0) return null;
+                          return (
+                            <View key={day} style={styles.contextDayGroup}>
+                              <Text style={styles.contextDayLabel}>{day}</Text>
+                              {meals.map((meal) => (
+                                <View key={`${day}-${meal.id}`} style={styles.contextDayMealRow}>
+                                  <TouchableOpacity
+                                    style={{ flex: 1 }}
+                                    onPress={() => openRecipeDetail(meal)}
+                                  >
+                                    <Text style={styles.subItemText} numberOfLines={1}>
+                                      • {meal.title}
+                                    </Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity
+                                    onPress={() => removeRecipeFromDay(day, meal.id)}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                  >
+                                    <Text style={styles.removeFavText}>✕</Text>
+                                  </TouchableOpacity>
+                                </View>
+                              ))}
+                            </View>
+                          );
+                        })}
+                      </ScrollView>
+                    )}
+                  </View>
+                )}
+
+                {/* 5. Add Recipe Manually (Saves to Supabase) */}
+                <TouchableOpacity
+                  style={styles.contextRow}
+                  onPress={() => {
+                    closeMenu();
+                    setActiveScreen('add');
+                  }}
+                >
+                  <Text style={styles.addRecipeMenuTitle}>+ Add Recipe to Database</Text>
+                  <Text style={styles.contextRowChevron}>→</Text>
+                </TouchableOpacity>
+
+                {/* 6. Random Action + Apply Row */}
                 <View style={styles.contextFooter}>
                   <TouchableOpacity
                     style={styles.randomMenuBtn}
@@ -807,7 +1118,7 @@ export default function App() {
                   ) : (
                     <View style={styles.emptyStateBox}>
                       <Text style={styles.emptyText}>
-                        Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter by Taste and Region.
+                        Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter, check your meal plan, or add a recipe.
                       </Text>
                     </View>
                   )
@@ -816,7 +1127,9 @@ export default function App() {
               />
             )}
           </>
-        ) : (
+        )}
+
+        {activeScreen === 'pantry' && (
           /* ================= MY PANTRY SCREEN ================= */
           <>
             <View style={styles.topHeaderRow}>
@@ -1016,6 +1329,190 @@ export default function App() {
             </TouchableOpacity>
           </>
         )}
+
+        {activeScreen === 'calendar' && (
+          /* ================= 7-DAY MEAL CALENDAR SCREEN ================= */
+          <>
+            <View style={styles.topHeaderRow}>
+              <View>
+                <Text style={styles.header}>7-Day Plan</Text>
+                <Text style={styles.staplesBanner}>
+                  Tap any recipe in search to assign it to a day
+                </Text>
+              </View>
+              {totalPlannedMeals > 0 && (
+                <TouchableOpacity onPress={confirmClearWeek}>
+                  <Text style={styles.clearText}>Clear Week</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <ScrollView
+              style={styles.editorScroll}
+              contentContainerStyle={styles.editorContent}
+              showsVerticalScrollIndicator={false}
+            >
+              {DAYS_OF_WEEK.map((day) => {
+                const dayRecipes = weeklyPlan[day];
+                return (
+                  <View key={day} style={styles.panelCard}>
+                    <View style={styles.panelHeaderRow}>
+                      <Text style={styles.dayHeaderTitle}>{day}</Text>
+                      <TouchableOpacity
+                        style={styles.addDayMealBtn}
+                        onPress={() => setActiveScreen('recipes')}
+                      >
+                        <Text style={styles.addDayMealBtnText}>+ Browse</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {dayRecipes.length === 0 ? (
+                      <Text style={styles.emptyPantryHint}>No recipes assigned</Text>
+                    ) : (
+                      dayRecipes.map((recipe) => (
+                        <View key={`${day}-${recipe.id}`} style={styles.calendarMealRow}>
+                          <TouchableOpacity
+                            style={{ flex: 1, marginRight: 8 }}
+                            onPress={() => openRecipeDetail(recipe)}
+                          >
+                            <Text style={styles.calendarMealTitle} numberOfLines={1}>
+                              {recipe.title}
+                            </Text>
+                            <Text style={styles.favoriteSubText}>
+                              {recipe.region} • {recipe.tags.join(', ')}
+                            </Text>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={styles.removeItemBtn}
+                            onPress={() => removeRecipeFromDay(day, recipe.id)}
+                          >
+                            <Text style={styles.removeItemText}>Remove</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ))
+                    )}
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </>
+        )}
+
+        {activeScreen === 'add' && (
+          /* ================= ADD RECIPE TO SUPABASE SCREEN ================= */
+          <>
+            <View style={styles.topHeaderRow}>
+              <View>
+                <Text style={styles.header}>Add Recipe</Text>
+                <Text style={styles.staplesBanner}>
+                  Validated & saved to the Supabase database
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.pantryPillBtn}
+                onPress={() => setActiveScreen('recipes')}
+              >
+                <Text style={styles.pantryPillText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              style={styles.editorScroll}
+              contentContainerStyle={styles.editorContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.panelCard}>
+                <View style={styles.requirementsBox}>
+                  <Text style={styles.requirementsTitle}>Database Requirements:</Text>
+                  <Text style={styles.requirementsItem}>
+                    • Every ingredient must include a quantity (e.g., "1 lb chicken", "2 tbsp oil")
+                  </Text>
+                  <Text style={styles.requirementsItem}>
+                    • Steps must include temperature/heat (e.g., "375°F", "medium heat") and time (e.g., "20 minutes")
+                  </Text>
+                </View>
+
+                <Text style={styles.panelLabel}>Recipe Title</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g., Garlic Butter Salmon"
+                  placeholderTextColor="#888"
+                  value={newTitle}
+                  onChangeText={setNewTitle}
+                />
+
+                <Text style={[styles.panelLabel, { marginTop: 12 }]}>Region / Cuisine</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g., Italian, Mexican, Homemade"
+                  placeholderTextColor="#888"
+                  value={newRegion}
+                  onChangeText={setNewRegion}
+                />
+
+                <Text style={[styles.panelLabel, { marginTop: 12 }]}>Taste & Category</Text>
+                <View style={styles.tagChipsWrap}>
+                  {TASTE_OPTIONS.map((tag) => {
+                    const active = newTags.includes(tag);
+                    return (
+                      <TouchableOpacity
+                        key={tag}
+                        style={[styles.tagChip, active && styles.tagChipActive]}
+                        onPress={() => toggleNewRecipeTag(tag)}
+                      >
+                        <Text style={[styles.tagChipText, active && styles.tagChipTextActive]}>
+                          {tag}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.panelLabel, { marginTop: 12 }]}>
+                  Ingredients (one per line, with quantities)
+                </Text>
+                <TextInput
+                  style={[styles.input, styles.multilineInput]}
+                  placeholder={'1 lb salmon\n2 cloves garlic\n1 tbsp butter'}
+                  placeholderTextColor="#888"
+                  multiline
+                  textAlignVertical="top"
+                  value={newIngredientsText}
+                  onChangeText={setNewIngredientsText}
+                />
+
+                <Text style={[styles.panelLabel, { marginTop: 12 }]}>
+                  Instructions (one step per line, with temp & time)
+                </Text>
+                <TextInput
+                  style={[styles.input, styles.multilineInput]}
+                  placeholder={
+                    'Preheat skillet over medium heat.\nSear salmon in butter for 4 minutes per side until 145°F internal temp.'
+                  }
+                  placeholderTextColor="#888"
+                  multiline
+                  textAlignVertical="top"
+                  value={newInstructionsText}
+                  onChangeText={setNewInstructionsText}
+                />
+
+                <TouchableOpacity
+                  style={[styles.saveRecipeBtn, submittingRecipe && { opacity: 0.7 }]}
+                  onPress={handleSaveRecipeToSupabase}
+                  disabled={submittingRecipe}
+                >
+                  {submittingRecipe ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Text style={styles.saveRecipeBtnText}>Validate & Save to Supabase</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </>
+        )}
       </View>
 
       {/* Bottom Navigation Bar */}
@@ -1040,6 +1537,17 @@ export default function App() {
         >
           <Text style={[styles.tabText, activeScreen === 'pantry' && styles.tabTextActive]}>
             My Pantry ({pantry.length})
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.tabButton}
+          onPress={() => {
+            closeMenu();
+            setActiveScreen('calendar');
+          }}
+        >
+          <Text style={[styles.tabText, activeScreen === 'calendar' && styles.tabTextActive]}>
+            Calendar ({totalPlannedMeals})
           </Text>
         </TouchableOpacity>
       </View>
@@ -1094,6 +1602,29 @@ export default function App() {
 
               <Text style={styles.modalTitle}>{recipeDetail.title}</Text>
               <Text style={styles.modalTags}>{recipeDetail.tags.join(' • ')}</Text>
+
+              {/* Assign / Remove from 7-Day Meal Plan */}
+              {selectedMatch && (
+                <View style={styles.dayAssignBox}>
+                  <Text style={styles.dayAssignLabel}>Assign to 7-Day Calendar:</Text>
+                  <View style={styles.dayPillsRow}>
+                    {DAYS_OF_WEEK.map((day) => {
+                      const assigned = weeklyPlan[day].some((r) => r.id === selectedMatch.id);
+                      return (
+                        <TouchableOpacity
+                          key={day}
+                          style={[styles.dayPill, assigned && styles.dayPillActive]}
+                          onPress={() => toggleRecipeOnDay(day, selectedMatch)}
+                        >
+                          <Text style={[styles.dayPillText, assigned && styles.dayPillTextActive]}>
+                            {day.slice(0, 3)}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
 
               {/* Make Button (Deducts Meat & Seafood from My Pantry) */}
               <View style={styles.makeSection}>
@@ -1248,6 +1779,7 @@ const styles = StyleSheet.create({
     borderBottomColor: '#f1f3f5',
   },
   contextRowTitle: { fontSize: 15, fontWeight: '600', color: '#1a1a1a', flex: 1 },
+  addRecipeMenuTitle: { fontSize: 15, fontWeight: '700', color: '#2e7d32', flex: 1 },
   contextRowChevron: { fontSize: 14, color: '#555', marginLeft: 8 },
   subDropdown: {
     backgroundColor: '#f8f9fa',
@@ -1285,6 +1817,24 @@ const styles = StyleSheet.create({
   },
   favoriteSubText: { fontSize: 12, color: '#666', marginTop: 2 },
   removeFavText: { fontSize: 15, color: '#999', paddingLeft: 12 },
+  contextDayGroup: {
+    paddingVertical: 8,
+    paddingHorizontal: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: '#eef0f2',
+  },
+  contextDayLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#2e7d32',
+    textTransform: 'uppercase',
+    marginBottom: 4,
+  },
+  contextDayMealRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
   contextFooter: {
     flexDirection: 'row',
     gap: 8,
@@ -1331,7 +1881,7 @@ const styles = StyleSheet.create({
   },
   searchButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
 
-  // Pantry Screen Cards & List
+  // Pantry, Calendar & Add Recipe Cards
   editorScroll: { flex: 1 },
   editorContent: { paddingBottom: 16 },
   panelCard: {
@@ -1353,6 +1903,16 @@ const styles = StyleSheet.create({
   clearText: { fontSize: 13, color: '#b02a37', fontWeight: '600' },
   emptyPantryHint: { fontSize: 13, color: '#888', fontStyle: 'italic' },
 
+  // Validation Requirements Box
+  requirementsBox: {
+    backgroundColor: '#edf7ed',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 12,
+  },
+  requirementsTitle: { fontSize: 13, fontWeight: '700', color: '#1b4332', marginBottom: 4 },
+  requirementsItem: { fontSize: 12, color: '#1b4332', lineHeight: 18 },
+
   inputRow: { flexDirection: 'row' },
   input: {
     flex: 1,
@@ -1364,6 +1924,11 @@ const styles = StyleSheet.create({
     height: 44,
     color: '#1a1a1a',
   },
+  multilineInput: {
+    height: 100,
+    paddingTop: 10,
+    paddingBottom: 10,
+  },
   addButton: {
     backgroundColor: '#1a1a1a',
     justifyContent: 'center',
@@ -1373,7 +1938,48 @@ const styles = StyleSheet.create({
   },
   addButtonText: { color: '#fff', fontWeight: '600' },
 
-  // Weight Inputs for Meat & Seafood (Android-safe sizing & vertical alignment)
+  // Add Recipe Tag Chips & Save CTA
+  tagChipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  tagChip: {
+    borderWidth: 1,
+    borderColor: '#d0d5dd',
+    backgroundColor: '#fff',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  tagChipActive: { backgroundColor: '#2e7d32', borderColor: '#2e7d32' },
+  tagChipText: { fontSize: 13, color: '#333', fontWeight: '500' },
+  tagChipTextActive: { color: '#fff', fontWeight: '700' },
+  saveRecipeBtn: {
+    backgroundColor: '#2e7d32',
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    marginTop: 16,
+  },
+  saveRecipeBtnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+
+  // 7-Day Calendar Styles
+  dayHeaderTitle: { fontSize: 16, fontWeight: '700', color: '#1a1a1a' },
+  addDayMealBtn: {
+    backgroundColor: '#e8f5e9',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  addDayMealBtnText: { fontSize: 12, fontWeight: '700', color: '#1b4332' },
+  calendarMealRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f3f5',
+  },
+  calendarMealTitle: { fontSize: 15, fontWeight: '600', color: '#1a1a1a' },
+
+  // Weight Inputs for Meat & Seafood
   addWeightRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1530,6 +2136,16 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     marginRight: 8,
   },
+  plannedBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1b4332',
+    backgroundColor: '#d8f3dc',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    marginRight: 8,
+  },
   tagsText: { fontSize: 12, color: '#2e7d32', flex: 1 },
   readyPill: {
     alignSelf: 'flex-start',
@@ -1581,6 +2197,49 @@ const styles = StyleSheet.create({
   },
   modalTitle: { fontSize: 24, fontWeight: '700', color: '#1a1a1a' },
   modalTags: { fontSize: 13, color: '#2e7d32', marginTop: 4, marginBottom: 14 },
+
+  // 7-Day Assignment Pills inside Recipe Modal
+  dayAssignBox: {
+    backgroundColor: '#f8f9fa',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#e6e8eb',
+  },
+  dayAssignLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1a1a1a',
+    marginBottom: 8,
+  },
+  dayPillsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  dayPill: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#d0d5dd',
+    backgroundColor: '#fff',
+    alignItems: 'center',
+  },
+  dayPillActive: {
+    backgroundColor: '#2e7d32',
+    borderColor: '#2e7d32',
+  },
+  dayPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#333',
+  },
+  dayPillTextActive: {
+    color: '#fff',
+    fontWeight: '700',
+  },
 
   // Make Button Section
   makeSection: { marginBottom: 16 },
