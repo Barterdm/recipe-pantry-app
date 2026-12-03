@@ -38,6 +38,7 @@ type RecipeMatch = {
   tags: string[];
   missing_ingredients: string[];
   missing_count: number;
+  matched_count?: number;
 };
 
 type RecipeDetail = {
@@ -150,7 +151,6 @@ const isAlwaysStocked = (ingredient: string): boolean => {
   if (/\bwater\b/.test(lower)) return true;
   return false;
 };
-
 
 const stripStaplesFromMatch = (match: RecipeMatch): RecipeMatch => {
   const filteredMissing = (match.missing_ingredients || []).filter(
@@ -291,6 +291,12 @@ export default function App() {
   const [favorites, setFavorites] = useState<RecipeMatch[]>([]);
   const [blockedRecipes, setBlockedRecipes] = useState<BlockedRecipe[]>([]);
   const [weeklyPlan, setWeeklyPlan] = useState<WeeklyPlan>(EMPTY_WEEKLY_PLAN);
+
+  // Floating Spyglass Ingredient Search State
+  const [ingredientSearchModalVisible, setIngredientSearchModalVisible] = useState(false);
+  const [ingredientQueryInput, setIngredientQueryInput] = useState('');
+  const [ingredientQuerySuggestions, setIngredientQuerySuggestions] = useState<string[]>([]);
+  const [activeIngredientQuery, setActiveIngredientQuery] = useState<string | null>(null);
 
   // Add Recipe Form State (submits to Supabase)
   const [newTitle, setNewTitle] = useState('');
@@ -526,7 +532,7 @@ export default function App() {
     );
   }, [weeklyPlan, storageLoaded]);
 
-  // Debounced autocomplete query
+  // Debounced autocomplete query for My Pantry
   useEffect(() => {
     const trimmed = inputText.trim().toLowerCase();
     if (trimmed.length < 2) {
@@ -549,6 +555,28 @@ export default function App() {
 
     return () => clearTimeout(timer);
   }, [inputText, pantryNames]);
+
+  // Debounced autocomplete query for Floating Ingredient Search Modal
+  useEffect(() => {
+    if (!ingredientSearchModalVisible) return;
+    const trimmed = ingredientQueryInput.trim().toLowerCase();
+    if (trimmed.length < 2) {
+      setIngredientQuerySuggestions([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('search_ingredients', {
+        search_term: trimmed,
+      });
+
+      if (!error && data) {
+        setIngredientQuerySuggestions(data.map((row: { name: string }) => row.name));
+      }
+    }, 200);
+
+    return () => clearTimeout(timer);
+  }, [ingredientQueryInput, ingredientSearchModalVisible]);
 
   const closeMenu = () => {
     setMenuOpen(false);
@@ -811,6 +839,7 @@ export default function App() {
   const searchRecipes = async (overrideRegion?: string | null) => {
     Keyboard.dismiss();
     closeMenu();
+    setActiveIngredientQuery(null);
     setLoading(true);
     setHasSearched(true);
 
@@ -842,6 +871,61 @@ export default function App() {
       }
     } catch (err: any) {
       console.error('searchRecipes exception:', err);
+      Alert.alert('Network Error', err?.message || 'Unable to reach Supabase.');
+      setRecipes([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Search recipes containing a requested ingredient, sorted by most items already in My Pantry
+  const searchRecipesByIngredient = async (rawIngredient?: string) => {
+    const term = (rawIngredient ?? ingredientQueryInput).trim();
+    if (!term) {
+      Alert.alert('Enter an Ingredient', 'Type an ingredient name to search recipes.');
+      return;
+    }
+
+    Keyboard.dismiss();
+    closeMenu();
+    setIngredientSearchModalVisible(false);
+    setIngredientQueryInput(term);
+    setActiveIngredientQuery(term);
+    setLoading(true);
+    setHasSearched(true);
+
+    try {
+      const excludedIds = blockedRecipes.map((b) => b.id);
+      const effectivePantry = Array.from(new Set([...pantryNames, ...DEFAULT_STAPLES]));
+
+      const { data, error } = await supabase.rpc('search_recipes_by_ingredient', {
+        search_ingredient: term,
+        user_pantry: effectivePantry,
+        filter_region: selectedRegion,
+        filter_tags: selectedTags.length > 0 ? selectedTags : null,
+        excluded_ids: excludedIds,
+        filter_course: selectedCourse,
+      });
+
+      if (error) {
+        console.error('search_recipes_by_ingredient RPC error:', error);
+        Alert.alert(
+          'Ingredient Search Error',
+          `${error.message}${error.hint ? `\n\nHint: ${error.hint}` : ''}`
+        );
+        setRecipes([]);
+      } else {
+        const cleaned = (data || [])
+          .map(stripStaplesFromMatch)
+          .sort((a: RecipeMatch, b: RecipeMatch) => {
+            const matchDiff = (b.matched_count ?? 0) - (a.matched_count ?? 0);
+            if (matchDiff !== 0) return matchDiff;
+            return a.missing_count - b.missing_count;
+          });
+        setRecipes(cleaned);
+      }
+    } catch (err: any) {
+      console.error('searchRecipesByIngredient exception:', err);
       Alert.alert('Network Error', err?.message || 'Unable to reach Supabase.');
       setRecipes([]);
     } finally {
@@ -996,16 +1080,26 @@ export default function App() {
           </Text>
         </View>
 
-        {item.missing_count === 0 ? (
-          <View style={styles.readyPill}>
-            <Text style={styles.readyBadge}>✓ Ready to Cook (0 missing)</Text>
-          </View>
-        ) : (
-          <Text style={styles.missingText}>
-            Missing {item.missing_count}: {safeMissing.slice(0, 4).join(', ')}
-            {item.missing_count > 4 ? '...' : ''}
-          </Text>
-        )}
+        <View style={styles.cardBottomRow}>
+          {typeof item.matched_count === 'number' && (
+            <View style={styles.matchedCountPill}>
+              <Text style={styles.matchedCountText}>
+                {item.matched_count} in Pantry
+              </Text>
+            </View>
+          )}
+
+          {item.missing_count === 0 ? (
+            <View style={styles.readyPill}>
+              <Text style={styles.readyBadge}>✓ Ready to Cook (0 missing)</Text>
+            </View>
+          ) : (
+            <Text style={[styles.missingText, { flex: 1 }]} numberOfLines={2}>
+              Missing {item.missing_count}: {safeMissing.slice(0, 4).join(', ')}
+              {item.missing_count > 4 ? '...' : ''}
+            </Text>
+          )}
+        </View>
       </TouchableOpacity>
     );
   };
@@ -1399,6 +1493,18 @@ export default function App() {
                 </View>
               )}
 
+              {/* Active Ingredient Search Banner */}
+              {activeIngredientQuery && !menuOpen && (
+                <View style={styles.ingredientSearchStrip}>
+                  <Text style={styles.ingredientSearchStripText} numberOfLines={1}>
+                    🔍 Ingredient: "{activeIngredientQuery}" (by most in Pantry)
+                  </Text>
+                  <TouchableOpacity onPress={() => searchRecipes()}>
+                    <Text style={styles.clearFiltersLink}>Clear</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
               {/* Find Recipes CTA */}
               <TouchableOpacity style={styles.searchButton} onPress={() => searchRecipes()}>
                 <Text style={styles.searchButtonText}>Find Matching Recipes</Text>
@@ -1412,36 +1518,63 @@ export default function App() {
                   style={{ flex: 1 }}
                   data={recipes}
                   keyExtractor={(item, index) => item.id || String(index)}
-                  contentContainerStyle={{ paddingBottom: 24 }}
+                  contentContainerStyle={{ paddingBottom: 92 }}
                   showsVerticalScrollIndicator={false}
                   ListHeaderComponent={
                     recipes.length > 0 ? (
                       <Text style={styles.resultsCountText}>
-                        Showing {recipes.length} matching {recipes.length === 1 ? 'recipe' : 'recipes'}
+                        {activeIngredientQuery
+                          ? `${recipes.length} ${recipes.length === 1 ? 'recipe' : 'recipes'} with "${activeIngredientQuery}" • sorted by My Pantry`
+                          : `Showing ${recipes.length} matching ${recipes.length === 1 ? 'recipe' : 'recipes'}`}
                       </Text>
                     ) : null
                   }
                   ListEmptyComponent={
                     hasSearched ? (
                       <View style={styles.emptyStateBox}>
-                        <Text style={styles.emptyText}>No matching recipes found.</Text>
+                        <Text style={styles.emptyText}>
+                          {activeIngredientQuery
+                            ? `No recipes found containing "${activeIngredientQuery}".`
+                            : 'No matching recipes found.'}
+                        </Text>
                         <TouchableOpacity
                           style={styles.emptyActionBtn}
-                          onPress={() => setActiveScreen('pantry')}
+                          onPress={() =>
+                            activeIngredientQuery
+                              ? setIngredientSearchModalVisible(true)
+                              : setActiveScreen('pantry')
+                          }
                         >
-                          <Text style={styles.emptyActionText}>Update My Pantry</Text>
+                          <Text style={styles.emptyActionText}>
+                            {activeIngredientQuery ? 'Try Another Ingredient' : 'Update My Pantry'}
+                          </Text>
                         </TouchableOpacity>
                       </View>
                     ) : (
                       <View style={styles.emptyStateBox}>
                         <Text style={styles.emptyText}>
-                          Tap "Find Matching Recipes" to search with your {pantry.length} pantry items, or open ☰ to filter by Main/Side/Sauce, pick Random Main, or add a recipe.
+                          Tap "Find Matching Recipes" to match your {pantry.length} pantry items, or tap 🔍 to search for recipes by a specific ingredient.
                         </Text>
                       </View>
                     )
                   }
                   renderItem={renderRecipeCard}
                 />
+              )}
+
+              {/* Floating Spyglass Search Button */}
+              {!menuOpen && (
+                <TouchableOpacity
+                  style={styles.floatingSearchFab}
+                  activeOpacity={0.85}
+                  onPress={() => {
+                    setIngredientQuerySuggestions([]);
+                    setIngredientSearchModalVisible(true);
+                  }}
+                  accessibilityLabel="Search recipes by ingredient"
+                >
+                  <Text style={styles.floatingSearchIcon}>🔍</Text>
+                </TouchableOpacity>
               )}
             </>
           )}
@@ -1897,6 +2030,103 @@ export default function App() {
         </View>
       </KeyboardAvoidingView>
 
+      {/* Ingredient Search Modal (Triggered by Floating Spyglass Button) */}
+      <Modal
+        visible={ingredientSearchModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIngredientSearchModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.searchModalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.searchModalCard}>
+            <View style={styles.panelHeaderRow}>
+              <Text style={styles.searchModalTitle}>🔍 Search by Ingredient</Text>
+              <TouchableOpacity
+                onPress={() => setIngredientSearchModalVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Text style={styles.removeFavText}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.searchModalSub}>
+              Returns recipes containing your requested ingredient, sorted by ones with the most items already in My Pantry.
+            </Text>
+
+            <View style={styles.inputRow}>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g., salmon, avocado, rice..."
+                placeholderTextColor="#888"
+                value={ingredientQueryInput}
+                onChangeText={setIngredientQueryInput}
+                onSubmitEditing={() => searchRecipesByIngredient()}
+                returnKeyType="search"
+                autoFocus
+                autoCorrect={false}
+              />
+              {ingredientQueryInput.length > 0 && (
+                <TouchableOpacity
+                  style={styles.clearInputBtn}
+                  onPress={() => {
+                    setIngredientQueryInput('');
+                    setIngredientQuerySuggestions([]);
+                  }}
+                >
+                  <Text style={styles.clearInputBtnText}>✕</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.searchModalGoBtn}
+                onPress={() => searchRecipesByIngredient()}
+              >
+                <Text style={styles.searchModalGoBtnText}>Search</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Autocomplete Ingredient Matches */}
+            {ingredientQuerySuggestions.length > 0 && (
+              <View style={styles.suggestionsBox}>
+                {ingredientQuerySuggestions.slice(0, 5).map((item) => (
+                  <TouchableOpacity
+                    key={item}
+                    style={styles.suggestionItem}
+                    onPress={() => searchRecipesByIngredient(item)}
+                  >
+                    <Text style={styles.suggestionText}>🔍 {item}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            {/* Quick-Pick Chips from My Pantry */}
+            {pantryNames.length > 0 && (
+              <>
+                <Text style={styles.subLabel}>Quick Search from My Pantry</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.quickAddRow}
+                >
+                  {pantryNames.map((item) => (
+                    <TouchableOpacity
+                      key={item}
+                      style={styles.quickChip}
+                      onPress={() => searchRecipesByIngredient(item)}
+                    >
+                      <Text style={styles.quickChipText}>{item}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </>
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
       {/* Recipe Detail Modal */}
       <Modal
         visible={modalVisible}
@@ -2263,7 +2493,7 @@ const styles = StyleSheet.create({
   },
   applyMenuBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
 
-  // Active Filters Strip
+  // Active Filters & Ingredient Search Strips
   activeFiltersStrip: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -2275,6 +2505,25 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   activeFiltersText: { fontSize: 13, color: '#1b4332', fontWeight: '600', flex: 1, marginRight: 8 },
+  ingredientSearchStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#e3f2fd',
+    borderWidth: 1,
+    borderColor: '#90caf9',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    marginBottom: 10,
+  },
+  ingredientSearchStripText: {
+    fontSize: 13,
+    color: '#0d47a1',
+    fontWeight: '700',
+    flex: 1,
+    marginRight: 8,
+  },
   clearFiltersLink: { fontSize: 13, color: '#b02a37', fontWeight: '700' },
 
   searchButton: {
@@ -2286,6 +2535,77 @@ const styles = StyleSheet.create({
   },
   searchButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
   resultsCountText: { fontSize: 12, fontWeight: '600', color: '#555', marginBottom: 8 },
+
+  // Floating Spyglass Search Button
+  floatingSearchFab: {
+    position: 'absolute',
+    right: 16,
+    bottom: 18,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: '#2e7d32',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+  },
+  floatingSearchIcon: {
+    fontSize: 24,
+  },
+
+  // Ingredient Search Modal
+  searchModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+  },
+  searchModalCard: {
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    padding: 18,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+  },
+  searchModalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#1a1a1a',
+  },
+  searchModalSub: {
+    fontSize: 13,
+    color: '#555',
+    marginBottom: 12,
+    lineHeight: 18,
+  },
+  clearInputBtn: {
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  clearInputBtnText: {
+    fontSize: 15,
+    color: '#888',
+    fontWeight: '700',
+  },
+  searchModalGoBtn: {
+    backgroundColor: '#2e7d32',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    marginLeft: 6,
+  },
+  searchModalGoBtnText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
+  },
 
   // Pantry, Calendar & Add Recipe Cards
   editorScroll: { flex: 1 },
@@ -2563,6 +2883,23 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   tagsText: { fontSize: 12, color: '#2e7d32', flex: 1 },
+  cardBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  matchedCountPill: {
+    backgroundColor: '#e3f2fd',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  matchedCountText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0d47a1',
+  },
   readyPill: {
     alignSelf: 'flex-start',
     backgroundColor: '#e8f5e9',
