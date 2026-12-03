@@ -113,6 +113,12 @@ const DEFAULT_STAPLES = [
   'sugar',
   'flour',
   'all-purpose flour',
+  'water',
+  'cold water',
+  'warm water',
+  'hot water',
+  'boiling water',
+  'ice water',
 ];
 
 const QUICK_ADD_ITEMS = ['chicken', 'garlic', 'onion', 'tomatoes', 'rice', 'eggs', 'pasta', 'beef', 'salmon', 'shrimp'];
@@ -141,8 +147,10 @@ const isAlwaysStocked = (ingredient: string): boolean => {
   if (/\b(sugar|granulated sugar|white sugar|all-purpose flour|flour)\b/.test(lower)) {
     return true;
   }
+  if (/\bwater\b/.test(lower)) return true;
   return false;
 };
+
 
 const stripStaplesFromMatch = (match: RecipeMatch): RecipeMatch => {
   const filteredMissing = (match.missing_ingredients || []).filter(
@@ -1445,7 +1453,7 @@ export default function App() {
                 <View>
                   <Text style={styles.header}>My Pantry</Text>
                   <Text style={styles.staplesBanner}>
-                    Always stocked: Salt, Pepper, Sugar, Flour
+                    Always stocked: Salt, Pepper, Sugar, Flour, Water
                   </Text>
                 </View>
                 {pantry.length > 0 && (
