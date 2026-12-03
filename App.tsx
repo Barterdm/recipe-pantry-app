@@ -64,7 +64,9 @@ type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'S
 type WeeklyPlan = Record<DayOfWeek, RecipeMatch[]>;
 
 type ActiveScreen = 'recipes' | 'pantry' | 'calendar' | 'add';
-type MenuSection = 'course' | 'taste' | 'region' | 'favorites' | 'calendar' | 'tip jar' | null;
+type MenuSection = 'course' | 'taste' | 'region' | 'favorites' | 'calendar' | 'donate' | null;
+
+const ENABLE_TIP_JAR = false;
 
 const TIP_TIERS = [
   { sku: 'pantry_pal_tip_2', label: '☕ Coffee', fallbackPrice: '$1.99' },
@@ -441,8 +443,13 @@ export default function App() {
     }
   }, [storageLoaded, minSplashElapsed]);
 
-  // Initialize Google Play Billing for the Tip Jar (skipped cleanly inside Expo Go)
+  // Initialize Google Play Billing for the Tip Jar when enabled (skipped in non-trader mode & Expo Go)
   useEffect(() => {
+    if (!ENABLE_TIP_JAR) {
+      setIapAvailable(false);
+      return;
+    }
+
     const isExpoGo =
       Constants.appOwnership === 'expo' || Constants.executionEnvironment === 'storeClient';
     if (isExpoGo) {
@@ -590,7 +597,7 @@ export default function App() {
   };
 
   const handleSendTip = async (sku: string) => {
-    if (!iapAvailable) {
+    if (!ENABLE_TIP_JAR || !iapAvailable) {
       Alert.alert(
         'Google Play Preview',
         'In-app tips use Google Play Billing and will activate once installed from your EAS build or Google Play.'
@@ -1418,45 +1425,49 @@ export default function App() {
                     <Text style={styles.contextRowChevron}>→</Text>
                   </TouchableOpacity>
 
-                  {/* 7. Tip Jar Dropdown */}
-                  <TouchableOpacity
-                    style={styles.contextRow}
-                    onPress={() => toggleMenuSection('tip jar')}
-                  >
-                    <Text style={styles.contextRowTitle}>☕ Tip Jar</Text>
-                    <Text style={styles.contextRowChevron}>
-                      {expandedSection === 'tip jar' ? '▴' : '▾'}
-                    </Text>
-                  </TouchableOpacity>
-                  {expandedSection === 'tip jar' && (
-                    <View style={styles.tipDropdownBox}>
-                      <Text style={styles.tipBlurb}>
-                        Enjoying Pantry Pal? Leave a tip to support new features and recipes:
-                      </Text>
-                      <View style={styles.tipButtonsRow}>
-                        {TIP_TIERS.map((tier) => {
-                          const displayPrice = tipPrices[tier.sku] || tier.fallbackPrice;
-                          const isBusy = purchasingSku === tier.sku;
-                          return (
-                            <TouchableOpacity
-                              key={tier.sku}
-                              style={styles.tipTierBtn}
-                              disabled={purchasingSku !== null}
-                              onPress={() => handleSendTip(tier.sku)}
-                            >
-                              {isBusy ? (
-                                <ActivityIndicator size="small" color="#1b4332" />
-                              ) : (
-                                <>
-                                  <Text style={styles.tipTierLabel}>{tier.label}</Text>
-                                  <Text style={styles.tipTierPrice}>{displayPrice}</Text>
-                                </>
-                              )}
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    </View>
+                  {/* 7. Tip Jar Dropdown (Hidden when ENABLE_TIP_JAR is false) */}
+                  {ENABLE_TIP_JAR && (
+                    <>
+                      <TouchableOpacity
+                        style={styles.contextRow}
+                        onPress={() => toggleMenuSection('donate')}
+                      >
+                        <Text style={styles.contextRowTitle}>☕ Tip Jar</Text>
+                        <Text style={styles.contextRowChevron}>
+                          {expandedSection === 'donate' ? '▴' : '▾'}
+                        </Text>
+                      </TouchableOpacity>
+                      {expandedSection === 'donate' && (
+                        <View style={styles.tipDropdownBox}>
+                          <Text style={styles.tipBlurb}>
+                            Enjoying Pantry Pal? Leave a tip to support new features and recipes:
+                          </Text>
+                          <View style={styles.tipButtonsRow}>
+                            {TIP_TIERS.map((tier) => {
+                              const displayPrice = tipPrices[tier.sku] || tier.fallbackPrice;
+                              const isBusy = purchasingSku === tier.sku;
+                              return (
+                                <TouchableOpacity
+                                  key={tier.sku}
+                                  style={styles.tipTierBtn}
+                                  disabled={purchasingSku !== null}
+                                  onPress={() => handleSendTip(tier.sku)}
+                                >
+                                  {isBusy ? (
+                                    <ActivityIndicator size="small" color="#1b4332" />
+                                  ) : (
+                                    <>
+                                      <Text style={styles.tipTierLabel}>{tier.label}</Text>
+                                      <Text style={styles.tipTierPrice}>{displayPrice}</Text>
+                                    </>
+                                  )}
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      )}
+                    </>
                   )}
 
                   {/* 8. About & Credits Row */}
@@ -2178,8 +2189,8 @@ export default function App() {
               <Text style={styles.creditsSectionTitle}>Built With</Text>
               <Text style={styles.creditsBody}>
                 • Expo & React Native{'\n'}
-                • Supabase (PostgreSQL Recipe Database){'\n'}
-                • Google Play Billing
+                • Supabase (PostgreSQL Recipe Database)
+                {ENABLE_TIP_JAR ? '\n• Google Play Billing' : ''}
               </Text>
             </View>
 
