@@ -15,6 +15,7 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Alert,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -63,7 +64,7 @@ type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'S
 type WeeklyPlan = Record<DayOfWeek, RecipeMatch[]>;
 
 type ActiveScreen = 'recipes' | 'pantry' | 'calendar' | 'add';
-type MenuSection = 'course' | 'taste' | 'region' | 'favorites' | 'calendar' | 'donate' | null;
+type MenuSection = 'course' | 'taste' | 'region' | 'favorites' | 'calendar' | 'tip jar' | null;
 
 const TIP_TIERS = [
   { sku: 'pantry_pal_tip_2', label: '☕ Coffee', fallbackPrice: '$1.99' },
@@ -319,8 +320,9 @@ export default function App() {
   const [randomLoading, setRandomLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
 
-  // Recipe Detail Modal state
+  // Recipe Detail Modal & About/Credits Modal state
   const [modalVisible, setModalVisible] = useState(false);
+  const [creditsModalVisible, setCreditsModalVisible] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [selectedMatch, setSelectedMatch] = useState<RecipeMatch | null>(null);
   const [recipeDetail, setRecipeDetail] = useState<RecipeDetail | null>(null);
@@ -1416,17 +1418,17 @@ export default function App() {
                     <Text style={styles.contextRowChevron}>→</Text>
                   </TouchableOpacity>
 
-                  {/* 7. Tip / Donate Jar Dropdown */}
+                  {/* 7. Tip Jar Dropdown */}
                   <TouchableOpacity
                     style={styles.contextRow}
-                    onPress={() => toggleMenuSection('donate')}
+                    onPress={() => toggleMenuSection('tip jar')}
                   >
-                    <Text style={styles.contextRowTitle}>☕ Tip / Donate Jar</Text>
+                    <Text style={styles.contextRowTitle}>☕ Tip Jar</Text>
                     <Text style={styles.contextRowChevron}>
-                      {expandedSection === 'donate' ? '▴' : '▾'}
+                      {expandedSection === 'tip jar' ? '▴' : '▾'}
                     </Text>
                   </TouchableOpacity>
-                  {expandedSection === 'donate' && (
+                  {expandedSection === 'tip jar' && (
                     <View style={styles.tipDropdownBox}>
                       <Text style={styles.tipBlurb}>
                         Enjoying Pantry Pal? Leave a tip to support new features and recipes:
@@ -1457,7 +1459,19 @@ export default function App() {
                     </View>
                   )}
 
-                  {/* 8. Random Main + Apply Row */}
+                  {/* 8. About & Credits Row */}
+                  <TouchableOpacity
+                    style={styles.contextRow}
+                    onPress={() => {
+                      closeMenu();
+                      setCreditsModalVisible(true);
+                    }}
+                  >
+                    <Text style={styles.contextRowTitle}>ℹ️ About & Credits</Text>
+                    <Text style={styles.contextRowChevron}>→</Text>
+                  </TouchableOpacity>
+
+                  {/* 9. Random Main + Apply Row */}
                   <View style={styles.contextFooter}>
                     <TouchableOpacity
                       style={styles.randomMenuBtn}
@@ -2125,6 +2139,67 @@ export default function App() {
             )}
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* About & Credits Modal */}
+      <Modal
+        visible={creditsModalVisible}
+        animationType="slide"
+        onRequestClose={() => setCreditsModalVisible(false)}
+      >
+        <View style={styles.modalContainer}>
+          <View style={styles.modalTopBar}>
+            <TouchableOpacity
+              onPress={() => setCreditsModalVisible(false)}
+              style={styles.closeButton}
+            >
+              <Text style={styles.closeButtonText}>← Back</Text>
+            </TouchableOpacity>
+            <Text style={styles.creditsHeaderTitle}>About & Credits</Text>
+            <View style={{ width: 60 }} />
+          </View>
+
+          <ScrollView contentContainerStyle={styles.modalScroll}>
+            <Text style={styles.modalTitle}>Pantry Pal</Text>
+            <Text style={styles.creditsSubtitle}>
+              Smart ingredient matching and 7-day meal planning for your kitchen.
+            </Text>
+
+            <View style={styles.creditsCard}>
+              <Text style={styles.creditsSectionTitle}>Recipe Sources</Text>
+              <Text style={styles.creditsBody}>
+                • USDA MyPlate Kitchen (Public Domain){'\n'}
+                • based.cooking (Public Domain / CC0){'\n'}
+                • Community-submitted recipes
+              </Text>
+            </View>
+
+            <View style={styles.creditsCard}>
+              <Text style={styles.creditsSectionTitle}>Built With</Text>
+              <Text style={styles.creditsBody}>
+                • Expo & React Native{'\n'}
+                • Supabase (PostgreSQL Recipe Database){'\n'}
+                • Google Play Billing
+              </Text>
+            </View>
+
+            <View style={styles.creditsCard}>
+              <Text style={styles.creditsSectionTitle}>Food Safety & Allergen Disclaimer</Text>
+              <Text style={styles.creditsBody}>
+                Recipes and ingredient matches are provided for informational purposes only. Always verify ingredient labels for potential allergens, check meat and seafood for freshness, and cook all proteins to USDA-recommended safe internal temperatures.
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              style={styles.privacyLinkBtn}
+              onPress={() =>
+                Linking.openURL('https://barterdm.github.io/recipe-pantry-app/privacy.html')
+              }
+            >
+              <Text style={styles.privacyLinkBtnText}>View Privacy Policy</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
       </Modal>
 
       {/* Recipe Detail Modal */}
@@ -2950,6 +3025,30 @@ const styles = StyleSheet.create({
   },
   modalTitle: { fontSize: 24, fontWeight: '700', color: '#1a1a1a' },
   modalTags: { fontSize: 13, color: '#2e7d32', marginTop: 4, marginBottom: 14 },
+
+  // About & Credits Modal Styles
+  creditsHeaderTitle: { fontSize: 17, fontWeight: '700', color: '#1a1a1a' },
+  creditsSubtitle: { fontSize: 14, color: '#555', marginTop: 4, marginBottom: 16 },
+  creditsCard: {
+    backgroundColor: '#f8f9fa',
+    borderWidth: 1,
+    borderColor: '#e6e8eb',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 12,
+  },
+  creditsSectionTitle: { fontSize: 15, fontWeight: '700', color: '#1b4332', marginBottom: 6 },
+  creditsBody: { fontSize: 14, color: '#333', lineHeight: 21 },
+  privacyLinkBtn: {
+    backgroundColor: '#e8f5e9',
+    borderWidth: 1,
+    borderColor: '#2e7d32',
+    borderRadius: 10,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  privacyLinkBtnText: { color: '#1b4332', fontSize: 15, fontWeight: '700' },
 
   // 7-Day Assignment Pills inside Recipe Modal
   dayAssignBox: {
